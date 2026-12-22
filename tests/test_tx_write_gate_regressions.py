@@ -80,6 +80,88 @@ def test_idempotency_released_after_rollback(tmp_path: Path) -> None:
     assert again["status"] == "committed"
 
 
+# 2. Rollback must not clobber later hand edits --------------------------------------
+
+
+def test_rollback_refuses_when_file_edited_after_apply(tmp_path: Path) -> None:
+    ctx = ModfixContext(state_root=tmp_path / ".modfix")
+    mod = _make_mod(tmp_path, "ModA", EFMI_INI.encode())
+    ini = mod / "mod.ini"
+    plan = _plan_efmi_fix(ctx, mod)
+    tx = ctx.invoke("tx_apply_patch", {"plan_id": plan["plan_id"]})["data"]
+
+    hand_edited = ini.read_bytes() + b"; my manual tweak\r\n"
+    ini.write_bytes(hand_edited)
+
+    rb = ctx.invoke("tx_rollback", {"tx_id": tx["tx_id"]})["data"]
+    assert rb["status"] == "rejected_modified_since_apply"
+    assert rb["verified_sha256_match"] is False
+    assert rb["restored_files"] == []
+    assert rb["conflicts"] == [{"path": "mod.ini", "reason": "modified_since_apply"}]
+    assert ini.read_bytes() == hand_edited  # untouched
+
+    # Ledger entry stays active, so the fix still counts as applied.
+    hist = ctx.invoke("tx_list_history", {})["data"]["transactions"]
+    assert hist[-1]["rolled_back"] is False
+
+
+def test_forced_rollback_backs_up_hand_edits_first(tmp_path: Path) -> None:
+    ctx = ModfixContext(state_root=tmp_path / ".modfix")
+    original = EFMI_INI.encode()
+    mod = _make_mod(tmp_path, "ModA", original)
+    ini = mod / "mod.ini"
+    plan = _plan_efmi_fix(ctx, mod)
+    tx = ctx.invoke("tx_apply_patch", {"plan_id": plan["plan_id"]})["data"]
+    hand_edited = ini.read_bytes() + b"; my manual tweak\r\n"
+    ini.write_bytes(hand_edited)
+
+    rb = ctx.invoke("tx_rollback", {"tx_id": tx["tx_id"], "force": True})["data"]
+    assert rb["status"] == "rolled_back_with_overrides"
+    assert ini.read_bytes() == original
+    # Hand edits were overridden, so the result is honest about it.
+    assert rb["verified_sha256_match"] is False
+    assert len(rb["overwritten_backups"]) == 1
+    assert Path(rb["overwritten_backups"][0]["backup"]).read_bytes() == hand_edited
+
+    second = ctx.invoke("tx_rollback", {"tx_id": tx["tx_id"]})["data"]
+    assert second["status"] == "already_rolled_back"
+    assert ini.read_bytes() == original
+
+
+def test_clean_rollback_still_verified(tmp_path: Path) -> None:
+    ctx = ModfixContext(state_root=tmp_path / ".modfix")
+    original = EFMI_INI.encode()
+    mod = _make_mod(tmp_path, "ModA", original)
+    plan = _plan_efmi_fix(ctx, mod)
+    tx = ctx.invoke("tx_apply_patch", {"plan_id": plan["plan_id"]})["data"]
+    rb = ctx.invoke("tx_rollback", {"tx_id": tx["tx_id"]})["data"]
+    assert rb["status"] == "rolled_back"
+    assert rb["verified_sha256_match"] is True
+    assert rb["conflicts"] == []
+    assert (mod / "mod.ini").read_bytes() == original
+
+
+def test_rollback_of_rename_refuses_when_original_path_reoccupied(tmp_path: Path) -> None:
+    ctx = ModfixContext(state_root=tmp_path / ".modfix")
+    mod = _make_mod(tmp_path, "ModA", b"[TextureOverrideA]\nhash = 1234abcd\n")
+    h = ctx.invoke("ini_parse_cst", {"mod_root": str(mod), "entry_ini": "mod.ini"})["data"]["cst_handle"]
+    plan = ctx.invoke(
+        "patch_plan_ini",
+        {"cst_handle": h, "game_id": "gimi", "operations": ["disable_conflicting_mod"]},
+    )["data"]
+    tx = ctx.invoke("tx_apply_patch", {"plan_id": plan["plan_id"], "human_confirmed": True})["data"]
+    assert tx["status"] == "committed"
+
+    new_ini = b"[TextureOverrideNew]\nhash = cafebabe\n"
+    (mod / "mod.ini").write_bytes(new_ini)  # user dropped in a new mod.ini meanwhile
+
+    rb = ctx.invoke("tx_rollback", {"tx_id": tx["tx_id"]})["data"]
+    assert rb["status"] == "rejected_modified_since_apply"
+    assert {"path": "mod.ini", "reason": "original_path_reoccupied"} in rb["conflicts"]
+    assert (mod / "mod.ini").read_bytes() == new_ini
+    assert (mod / "DISABLED_mod.ini").exists()
+
+
 # 3. Disable-rename must not overwrite an existing DISABLED_ file ---------------------
 
 

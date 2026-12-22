@@ -65,6 +65,21 @@ def _mod_scope(mod_root: Path | str) -> str:
     return os.path.normcase(str(Path(mod_root).resolve()))
 
 
+def _sha_of(path: Path | None) -> str | None:
+    if path is None or not path.is_file():
+        return None
+    return hashlib.sha256(path.read_bytes()).hexdigest()
+
+
+def _unique_backup_path(backup_root: Path, rel: str) -> Path:
+    dest = backup_root / rel
+    n = 1
+    while dest.exists():
+        dest = backup_root / f"{rel}.{n}"
+        n += 1
+    return dest
+
+
 def _is_protected_marker(rel_path: str, markers: list[str]) -> bool:
     norm = rel_path.replace("\\", "/").lower()
     return any(m.lower() in norm for m in markers)
@@ -291,44 +306,138 @@ def register(ctx: ModfixContext) -> None:
         _write_ledger(ctx.state_root, ledger)
         return receipt
 
-    def tx_rollback(tx_id: str) -> dict[str, Any]:
+    def tx_rollback(tx_id: str, force: bool = False) -> dict[str, Any]:
         ledger = _read_ledger(ctx.state_root)
         target = next((e for e in ledger if e["tx_id"] == tx_id), None)
         if target is None:
             raise KeyError(f"Unknown tx_id: {tx_id}")
 
+        if target.get("rolled_back"):
+            return {
+                "tx_id": tx_id,
+                "status": "already_rolled_back",
+                "restored_files": [],
+                "verified_sha256_match": False,
+                "conflicts": [],
+                "overwritten_backups": [],
+            }
+
         snap_dir = Path(target["snapshot_dir"])
         mod_root = Path(target["mod_root"]).resolve()
-        restored: list[str] = []
-        verified = True
+        applied_files = list(reversed(target.get("applied_files", [])))
 
-        for f in reversed(target.get("applied_files", [])):
+        # 1. Dry-run the whole rollback against the current disk state BEFORE touching
+        #    anything. A file whose content no longer matches what this tx wrote was edited
+        #    afterwards (by hand or by another tool); overwriting it would silently lose work.
+        virtual: dict[str, str | None] = {}
+
+        def _cur(rel: str) -> str | None:
+            if rel not in virtual:
+                virtual[rel] = _sha_of(_resolve_within_root(mod_root, rel))
+            return virtual[rel]
+
+        conflicts: list[dict[str, str]] = []
+        blocking: list[dict[str, str]] = []
+        for f in applied_files:
+            rel = f["rel_path"]
+            if _resolve_within_root(mod_root, rel) is None:
+                blocking.append({"path": rel, "reason": "path_escapes_mod_root"})
+                continue
+            snap_file = snap_dir / rel
+            snap_ok = _sha_of(snap_file) == f["before_sha256"]
+            renamed_to = f.get("renamed_to")
+            if renamed_to:
+                if _resolve_within_root(mod_root, renamed_to) is None:
+                    blocking.append({"path": renamed_to, "reason": "path_escapes_mod_root"})
+                    continue
+                moved_sha = _cur(renamed_to)
+                dest_sha = _cur(rel)
+                if moved_sha is None:
+                    if dest_sha == f["before_sha256"]:
+                        pass  # already renamed back by hand
+                    elif not snap_ok:
+                        blocking.append({"path": renamed_to, "reason": "renamed_file_missing_no_snapshot"})
+                    elif dest_sha is not None:
+                        conflicts.append({"path": rel, "reason": "original_path_reoccupied"})
+                else:
+                    if moved_sha != f["after_sha256"]:
+                        conflicts.append({"path": renamed_to, "reason": "modified_since_apply"})
+                    if dest_sha is not None:
+                        conflicts.append({"path": rel, "reason": "original_path_reoccupied"})
+                virtual[rel] = f["before_sha256"]
+                virtual[renamed_to] = None
+            else:
+                dest_sha = _cur(rel)
+                if dest_sha != f["before_sha256"]:
+                    if not snap_ok:
+                        blocking.append({"path": rel, "reason": "snapshot_missing_or_corrupt"})
+                    elif dest_sha is None:
+                        conflicts.append({"path": rel, "reason": "deleted_since_apply"})
+                    elif dest_sha != f["after_sha256"]:
+                        conflicts.append({"path": rel, "reason": "modified_since_apply"})
+                virtual[rel] = f["before_sha256"]
+
+        if blocking or (conflicts and not force):
+            return {
+                "tx_id": tx_id,
+                "status": "rejected_cannot_restore" if blocking else "rejected_modified_since_apply",
+                "restored_files": [],
+                "verified_sha256_match": False,
+                "conflicts": blocking + conflicts,
+                "overwritten_backups": [],
+                "hint": (
+                    "Nothing was changed. Files were edited after this transaction; "
+                    "re-run with force=true to roll back anyway (current contents are backed up first)."
+                    if not blocking
+                    else "Nothing was changed. Some files cannot be restored from the snapshot."
+                ),
+            }
+
+        # 2. Execute. With force=true, any content that would be replaced is copied to
+        #    `<state_root>/rollback_backups/<tx_id>/` first, so nothing is lost.
+        backup_root = ctx.state_root / "rollback_backups" / tx_id
+        backups: list[dict[str, str]] = []
+
+        def _backup(path: Path, rel: str) -> None:
+            dest = _unique_backup_path(backup_root, rel)
+            dest.parent.mkdir(parents=True, exist_ok=True)
+            dest.write_bytes(path.read_bytes())
+            backups.append({"path": rel, "backup": str(dest)})
+
+        def _restore_snapshot(dest: Path, rel: str) -> None:
+            raw = (snap_dir / rel).read_bytes()
+            dest.parent.mkdir(parents=True, exist_ok=True)
+            staged = dest.with_name(f"{dest.name}.modfix_rollback_tmp")
+            staged.write_bytes(raw)
+            os.replace(staged, dest)
+
+        restored: list[str] = []
+        verified = not conflicts
+        for f in applied_files:
             rel = f["rel_path"]
             dest = _resolve_within_root(mod_root, rel)
-            if dest is None:
-                verified = False
-                continue
-
+            assert dest is not None
             renamed_to = f.get("renamed_to")
             if renamed_to:
                 moved = _resolve_within_root(mod_root, renamed_to)
-                if moved is not None and moved.exists():
+                assert moved is not None
+                if moved.exists():
+                    if dest.exists():
+                        _backup(dest, rel)
                     dest.parent.mkdir(parents=True, exist_ok=True)
                     os.replace(moved, dest)
-                else:
-                    snap_file = snap_dir / rel
-                    raw = snap_file.read_bytes()
-                    staged = dest.with_name(f"{dest.name}.modfix_rollback_tmp")
-                    staged.write_bytes(raw)
-                    os.replace(staged, dest)
+                elif _sha_of(dest) != f["before_sha256"]:
+                    if dest.exists():
+                        _backup(dest, rel)
+                    _restore_snapshot(dest, rel)
             else:
-                snap_file = snap_dir / rel
-                raw = snap_file.read_bytes()
-                staged = dest.with_name(f"{dest.name}.modfix_rollback_tmp")
-                staged.write_bytes(raw)
-                os.replace(staged, dest)
+                cur_sha = _sha_of(dest)
+                if cur_sha != f["before_sha256"]:
+                    if cur_sha is not None and cur_sha != f["after_sha256"]:
+                        _backup(dest, rel)
+                    _restore_snapshot(dest, rel)
 
-            if hashlib.sha256(dest.read_bytes()).hexdigest() != f["before_sha256"]:
+            if _sha_of(dest) != f["before_sha256"]:
                 verified = False
             restored.append(rel)
 
@@ -336,8 +445,11 @@ def register(ctx: ModfixContext) -> None:
         _write_ledger(ctx.state_root, ledger)
         return {
             "tx_id": tx_id,
+            "status": "rolled_back_with_overrides" if conflicts else "rolled_back",
             "restored_files": restored,
             "verified_sha256_match": verified,
+            "conflicts": conflicts,
+            "overwritten_backups": backups,
         }
 
     def tx_list_history(limit: int = 20) -> dict[str, Any]:
@@ -367,11 +479,18 @@ def register(ctx: ModfixContext) -> None:
         ToolSpec(
             name="tx_rollback",
             family=ToolFamily.TX,
-            description="Atomically restore files (including DISABLED_* renames & binary blobs) from content-addressed snapshot and verify SHA-256 integrity.",
+            description="Atomically restore files (including DISABLED_* renames & binary blobs) from content-addressed snapshot and verify SHA-256 integrity. Refuses (changing nothing) if files were edited after the tx unless force=true, which backs up the edited contents first.",
             input_schema={
                 "type": "object",
                 "required": ["tx_id"],
-                "properties": {"tx_id": {"type": "string"}},
+                "properties": {
+                    "tx_id": {"type": "string"},
+                    "force": {
+                        "type": "boolean",
+                        "default": False,
+                        "description": "Roll back even if files were edited after the tx; edited contents are backed up first.",
+                    },
+                },
             },
             destructive=True,
             handler=tx_rollback,
