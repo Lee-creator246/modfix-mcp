@@ -60,6 +60,11 @@ def _resolve_within_root(mod_root: Path, rel_path: str) -> Path | None:
     return candidate
 
 
+def _mod_scope(mod_root: Path | str) -> str:
+    """Normalized mod directory used to scope idempotency keys (case-insensitive on Windows)."""
+    return os.path.normcase(str(Path(mod_root).resolve()))
+
+
 def _is_protected_marker(rel_path: str, markers: list[str]) -> bool:
     norm = rel_path.replace("\\", "/").lower()
     return any(m.lower() in norm for m in markers)
@@ -139,13 +144,19 @@ def register(ctx: ModfixContext) -> None:
                     )
                 staged_payloads[idx] = blob_bytes
 
+        # Idempotency is scoped per mod directory: the same fix on `ModA/mod.ini` and
+        # `ModB/mod.ini` shares an idempotency_key but must not block each other.
         ledger = _read_ledger(ctx.state_root)
-        active_keys = {
-            e["idempotency_key"]
+        scope = _mod_scope(mod_root)
+        already_applied = any(
+            e.get("idempotency_key") == idem_key
+            and e.get("status") == "committed"
+            and not e.get("rolled_back")
+            # Legacy entries without mod_root are treated conservatively as matching.
+            and (e.get("mod_root") is None or _mod_scope(e["mod_root"]) == scope)
             for e in ledger
-            if e.get("status") == "committed" and not e.get("rolled_back")
-        }
-        if idem_key in active_keys and not allow_non_idempotent:
+        )
+        if already_applied and not allow_non_idempotent:
             return _reject("rejected_already_applied")
 
         # 1. Verify preconditions & snapshot backups before mutating any file
