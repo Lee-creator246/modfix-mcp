@@ -12,6 +12,7 @@ from typing import TYPE_CHECKING, Any
 
 from ..contracts import AppliedFile, ToolFamily, TxReceipt
 from ..registry import ToolSpec
+from ..text_codec import encode_text
 
 if TYPE_CHECKING:
     from ..server import ModfixContext
@@ -159,6 +160,21 @@ def register(ctx: ModfixContext) -> None:
                     )
                 staged_payloads[idx] = blob_bytes
 
+        # Encode text payloads with the source file's own encoding (GBK, UTF-16, ...)
+        # before touching disk, so an unrepresentable edit is rejected instead of half-applied.
+        text_payloads: dict[int, bytes] = {}
+        for idx, op in enumerate(plan.get("operations", [])):
+            if idx in staged_payloads or op.get("new_content_utf8") is None:
+                continue
+            enc = op.get("text_encoding") or "utf-8"
+            try:
+                text_payloads[idx] = encode_text(op["new_content_utf8"], enc)
+            except (UnicodeEncodeError, LookupError):
+                return _reject(
+                    "rejected_text_encoding",
+                    skipped=[{"path": op["rel_path"], "reason": f"content_not_encodable_as_{enc}"}],
+                )
+
         # Idempotency is scoped per mod directory: the same fix on `ModA/mod.ini` and
         # `ModB/mod.ini` shares an idempotency_key but must not block each other.
         ledger = _read_ledger(ctx.state_root)
@@ -254,8 +270,8 @@ def register(ctx: ModfixContext) -> None:
                             after_sha256=hashlib.sha256(new_bytes).hexdigest(),
                         )
                     )
-                elif op.get("new_content_utf8") is not None:
-                    new_bytes = op["new_content_utf8"].encode("utf-8")
+                elif idx in text_payloads:
+                    new_bytes = text_payloads[idx]
                     full.parent.mkdir(parents=True, exist_ok=True)
                     staged = full.with_name(f"{full.name}.modfix_stage_tmp")
                     staged.write_bytes(new_bytes)

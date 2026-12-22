@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import hashlib
 import json
 import uuid
 from pathlib import Path
@@ -11,6 +12,7 @@ from ..contracts import ToolFamily
 from ..keybind_engine import audit_mod_keybinds
 from ..native_bridge import parse_ini_cst, render_ini_cst
 from ..registry import ToolSpec
+from ..text_codec import decode_text_bytes
 
 if TYPE_CHECKING:
     from ..server import ModfixContext
@@ -113,7 +115,8 @@ def register(ctx: ModfixContext) -> None:
     ) -> dict[str, Any]:
         root_p = Path(mod_root).resolve()
         full = root_p / entry_ini
-        src = full.read_bytes().decode("utf-8", errors="strict")
+        raw = full.read_bytes()
+        src, source_encoding = decode_text_bytes(raw)
         doc = parse_ini_cst(src)
         roundtrip_ok = render_ini_cst(doc) == src
 
@@ -132,6 +135,8 @@ def register(ctx: ModfixContext) -> None:
             "mod_root": str(root_p),
             "entry_ini": entry_ini,
             "source": src,
+            "source_encoding": source_encoding,
+            "source_sha256": hashlib.sha256(raw).hexdigest(),
             "doc": doc,
             "companion_resources": sorted(companion_res),
             "companion_commandlists": sorted(companion_cmd),
@@ -142,6 +147,7 @@ def register(ctx: ModfixContext) -> None:
             "cst_handle": handle,
             "entry_ini": entry_ini,
             "has_utf8_bom": doc["has_utf8_bom"],
+            "source_encoding": source_encoding,
             "roundtrip_byte_identical": roundtrip_ok,
             "section_count": len(doc["sections"]),
             "sections": doc["sections"],

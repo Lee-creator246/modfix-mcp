@@ -12,6 +12,7 @@ import hashlib
 from pathlib import Path
 
 from modfix_mcp.server import ModfixContext
+from modfix_mcp.text_codec import decode_text_bytes
 
 EFMI_INI = (
     "namespace = EFMI\\TestChar\r\n"
@@ -184,3 +185,72 @@ def test_disable_rename_rejected_when_disabled_file_exists(tmp_path: Path) -> No
     ]
     assert (mod / "DISABLED_mod.ini").read_bytes() == older_disabled
     assert (mod / "mod.ini").exists()
+
+
+# 4. Non-UTF-8 INI files -------------------------------------------------------------
+
+GBK_INI = (
+    "; 角色模组 中文注释\r\n"
+    "[ResourceMergedSkeletonDataRW]\r\n"
+    "type = RWBuffer\r\n"
+    "format = R32G32B32A32_FLOAT\r\n"
+).encode("gbk")
+
+
+def test_decode_text_bytes_round_trips_supported_encodings() -> None:
+    for raw, enc in [
+        (GBK_INI, "gbk"),
+        ("\ufeff[A]\r\nx = 1\r\n".encode(), "utf-8"),
+        ("\ufeff[A]\r\n; 注释\r\n".encode("utf-16-le"), "utf-16-le"),
+        ("\ufeff[A]\r\n; 注释\r\n".encode("utf-16-be"), "utf-16-be"),
+    ]:
+        text, detected = decode_text_bytes(raw)
+        assert detected == enc
+        assert text.encode(detected) == raw
+
+
+def test_gbk_ini_full_fix_flow_preserves_encoding(tmp_path: Path) -> None:
+    ctx = ModfixContext(state_root=tmp_path / ".modfix")
+    mod = _make_mod(tmp_path, "GbkMod", GBK_INI)
+    ini = mod / "mod.ini"
+    orig_sha = _sha(ini)
+
+    parsed = ctx.invoke("ini_parse_cst", {"mod_root": str(mod), "entry_ini": "mod.ini"})
+    assert parsed["ok"] is True, parsed.get("error")
+    assert parsed["data"]["source_encoding"] == "gbk"
+    assert parsed["data"]["roundtrip_byte_identical"] is True
+
+    plan = _plan_efmi_fix(ctx, mod)
+    assert plan["precondition_hashes"]["mod.ini"] == orig_sha
+    assert plan["operations"][0]["text_encoding"] == "gbk"
+
+    tx = ctx.invoke("tx_apply_patch", {"plan_id": plan["plan_id"]})["data"]
+    assert tx["status"] == "committed"
+    patched = ini.read_bytes()
+    # Still GBK: the Chinese comment bytes are unchanged, only the fixed line differs.
+    assert patched.startswith("; 角色模组 中文注释\r\n".encode("gbk"))
+    assert "RWStructuredBuffer" in patched.decode("gbk")
+
+    verified = ctx.invoke(
+        "verify_static_gate",
+        {"mod_root": str(mod), "entry_ini": "mod.ini", "tx_id": tx["tx_id"], "game_id": "efmi"},
+    )
+    assert verified["ok"] is True, verified.get("error")
+
+    rb = ctx.invoke("tx_rollback", {"tx_id": tx["tx_id"]})["data"]
+    assert rb["verified_sha256_match"] is True
+    assert _sha(ini) == orig_sha
+
+
+def test_unencodable_edit_is_rejected_before_touching_disk(tmp_path: Path) -> None:
+    ctx = ModfixContext(state_root=tmp_path / ".modfix")
+    mod = _make_mod(tmp_path, "GbkMod", GBK_INI)
+    ini = mod / "mod.ini"
+    plan = _plan_efmi_fix(ctx, mod)
+    # Simulate an edit that introduces a character GBK cannot represent.
+    cached = ctx.plan_cache[plan["plan_id"]]
+    cached["operations"][0]["new_content_utf8"] += "; emoji \U0001f600\r\n"
+
+    res = ctx.invoke("tx_apply_patch", {"plan_id": plan["plan_id"]})["data"]
+    assert res["status"] == "rejected_text_encoding"
+    assert ini.read_bytes() == GBK_INI

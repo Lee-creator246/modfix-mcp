@@ -27,6 +27,7 @@ from ..render_judgment import (
 )
 from ..render_preview import VIEW_NAMES, render_mesh_multiview
 from ..scene_viewer import assemble_mod_scene, generate_interactive_viewer_html
+from ..text_codec import decode_text_bytes
 
 if TYPE_CHECKING:
     from ..server import ModfixContext
@@ -314,7 +315,7 @@ def register(ctx: ModfixContext) -> None:
     ) -> dict[str, Any]:
         root_p = Path(mod_root).resolve()
         full = root_p / entry_ini
-        src = full.read_bytes().decode("utf-8", errors="strict")
+        src, _src_encoding = decode_text_bytes(full.read_bytes())
         doc = parse_ini_cst(src)
         roundtrip_ok = render_ini_cst(doc) == src
         balanced = doc["unbalanced_if_depth"] == 0

@@ -63,6 +63,10 @@ class PatchOperation(BaseModel):
     description: str
     idempotent: bool = True
     new_content_utf8: str | None = None
+    # Encoding the write gate uses to turn `new_content_utf8` (decoded text) back into bytes.
+    # Matches the source file's detected encoding (utf-8, utf-16-le/be, gbk, gb18030) so
+    # untouched bytes stay identical.
+    text_encoding: str = "utf-8"
     rename_to: str | None = None
     staged_blob_path: str | None = None
     staged_blob_sha256: str | None = None

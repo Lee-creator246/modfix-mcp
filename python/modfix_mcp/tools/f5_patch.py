@@ -732,7 +732,10 @@ def register(ctx: ModfixContext) -> None:
         preconditions: dict[str, str] = {}
         requires_confirm = False
 
-        orig_sha = hashlib.sha256(original.encode("utf-8")).hexdigest()
+        source_encoding = entry.get("source_encoding", "utf-8")
+        orig_sha = entry.get("source_sha256") or hashlib.sha256(
+            original.encode(source_encoding)
+        ).hexdigest()
         preconditions[rel_path] = orig_sha
 
         for op_name in operations:
@@ -806,6 +809,7 @@ def register(ctx: ModfixContext) -> None:
                     description="; ".join(applied_descs),
                     idempotent=True,
                     new_content_utf8=updated,
+                    text_encoding=source_encoding,
                 ),
             )
 
