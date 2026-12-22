@@ -29,7 +29,9 @@ def main() -> int:
     modfix_existed = (repo / ".modfix").exists()
     exe = shutil.which("modfix-mcp")
     cmd = [exe, "doctor"] if exe else [sys.executable, "-m", "modfix_mcp.cli", "doctor"]
-    proc = subprocess.run(cmd, cwd=repo, capture_output=True, text=True, encoding="utf-8")
+    proc = subprocess.run(
+        cmd, cwd=repo, check=False, capture_output=True, text=True, encoding="utf-8"
+    )
     if proc.returncode != 0:
         print(f"[FAIL] doctor exited {proc.returncode}\n{proc.stdout}\n{proc.stderr}")
         return 1

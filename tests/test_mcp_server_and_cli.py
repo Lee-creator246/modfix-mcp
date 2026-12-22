@@ -5,6 +5,7 @@ from __future__ import annotations
 import asyncio
 import json
 from pathlib import Path
+from typing import Self
 
 from modfix_mcp.cli import main as cli_main
 from modfix_mcp.server import MCP_SDK_HAS_DECORATORS, ModfixContext, create_mcp_server
@@ -21,7 +22,7 @@ class _ToolClient:
         self._server = server
         self._client = None
 
-    async def __aenter__(self) -> "_ToolClient":
+    async def __aenter__(self) -> Self:
         if not MCP_SDK_HAS_DECORATORS:
             from mcp import Client
 
