@@ -11,11 +11,11 @@ Read only `docs/handoff.md` at session start (`AGENTS.md` auto-loads; `GEMINI.md
 ## 2. Live Baseline
 | Check | Current State |
 | :--- | :--- |
-| **Product Status** | Real-World Hardened AI Mod Repair/Optimization/Keybind/3D-Viewer Engine v0.2 (`34/34` MCP tools + CLI) |
+| **Product Status** | Real-World Hardened AI Mod Repair/Optimization/Keybind/3D-Viewer Engine v0.2 (`37/37` MCP tools + CLI) |
 | **Python / uv** | Python `3.14.9`, `uv` + `.venv` synced (`dev` + `native`/`maturin` + optional `Pillow` MIT-CMU) |
 | **Native Rust** | `rust_pyo3` active (`rustc 1.100.1`, `pyo3 0.27.2`, 6 crates, **0 warnings**) |
 | **Test Gate** | `70/70` pytest (both `rust_pyo3` & `python_fallback` parity), `0` ruff errors, `8/8` cargo tests |
-| **MCP Registry** | `34` registered / `30` default active (`dump` OFF); 5 game packs + 5 catalogs + `rules/keybinds/default_reserved.json` |
+| **MCP Registry** | `37` registered / `33` default active (`dump` OFF); 5 game packs + 5 catalogs + `rules/keybinds/default_reserved.json` |
 | **CLI Commands** | `doctor`, `tools-check`, `serve`, `diagnose`, `repair`, `batch`, `rollback`, `harvest [--fast]`, `keybinds`, `optimize`, `render-preview`, `viewer` |
 | **Real-World Validated** | Built & verified interactive WebGL2 Before/After 3D viewer across real EFMI/ZZMI/SRMI mods (external harvested catalogs kept outside git) |
 
@@ -30,7 +30,7 @@ Read only `docs/handoff.md` at session start (`AGENTS.md` auto-loads; `GEMINI.md
 
 ## 5. Reference Pointers
 - Canonical rules & 9 invariants: `AGENTS.md` (`GEMINI.md` pointer)
-- 34-tool matrix, module map & MCP client paths: `docs/tool-inventory.md`
+- 37-tool matrix, module map & MCP client paths: `docs/tool-inventory.md`
 - Architecture & closed-loop flow: `docs/architecture.md` | JSON schemas: `docs/mcp-contracts.md`
 - Verification gates: `.\scripts\verify.ps1` (`-Full` / `-RebuildNative`) & `.\scripts\steward_audit.ps1`
 - Project skills: `.agents/skills/{modfix-rust-python-bridge,modfix-tool-and-rule-authoring,modfix-hybrid-handoff}/SKILL.md`

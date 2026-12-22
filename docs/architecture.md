@@ -15,7 +15,7 @@
 - **F0 (`env`)** [Default ON]: `mcp_scope_tools`, `evidence_query`, `env_probe_host`, `env_audit_core_libs`
 - **F1 (`scan`)** [Default ON]: `mod_scan_workspace`, `mod_parse_runtime_log`, `mod_diagnose_and_plan`, `mod_batch_audit`
 - **F2 (`ini`)** [Default ON]: `ini_parse_cst`, `ini_lint_static`, `ini_audit_conflicts`
-- **F3 (`static_assets`)** [Default ON]: `hash_lookup_catalog`, `catalog_harvest_verified`, `buf_inspect_binary`, `tex_inspect_dds`, `shader_inspect_bytecode`
+- **F3 (`static_assets`)** [Default ON]: `hash_lookup_catalog`, `catalog_harvest_verified`, `catalog_snapshot_resources`, `catalog_propose_migrations`, `catalog_promote_migrations`, `buf_inspect_binary`, `tex_inspect_dds`, `shader_inspect_bytecode`
 - **F4 (`dump`)** [On-demand P1]: `dump_parse_frame_analysis`, `dump_match_geometry`, `shader_diff_layout`, `runtime_probe_bridge`
 - **F5 (`patch_plan`)** [Default ON]: `patch_plan_ini`, `patch_plan_buffer`, `patch_plan_texture`, `patch_plan_mesh_blender`
 - **F6 (`tx`)** [Default ON — **ONLY write gate**]: `tx_apply_patch`, `tx_rollback`, `tx_list_history`

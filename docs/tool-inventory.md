@@ -1,10 +1,10 @@
 # modfix-mcp Static Tool & Module Inventory (Read On Demand)
 
-> **Purpose**: Reference map for all 34 MCP tools, Python/Rust modules, CLI commands, and local MCP client bindings. Start fresh sessions with `docs/handoff.md`.
+> **Purpose**: Reference map for all 37 MCP tools, Python/Rust modules, CLI commands, and local MCP client bindings. Start fresh sessions with `docs/handoff.md`.
 
 ---
 
-## 1. 34 Tools Status Matrix (34 / 34 Complete)
+## 1. 37 Tools Status Matrix (37 / 37 Complete)
 
 ### F0: `env` (Default ON, protected from disable)
 - [x] `mcp_scope_tools` (`tools/f0_env.py`) — Runtime tool-family toggle enforced by `server.py`.
@@ -27,6 +27,9 @@
 ### F3: `static_assets` (Default ON)
 - [x] `hash_lookup_catalog` (`tools/f3_static.py` + `catalog_store.py`) — Merges `rules/games/`, `rules/catalogs/`, and external community JSONs (`verified_current`, chained `outdated`, `cycle_error`, `unknown`).
 - [x] `catalog_harvest_verified` (`tools/f3_static.py` + `catalog_store.py`) — Read-only harvest of verified working Mod(s) or game reference folders into declarative JSON baseline catalogs (`verified_hashes`, strides, texture formats, `mip0` CRC32C).
+- [x] `catalog_snapshot_resources` (`tools/f3_static.py` + `hash_migration.py`) — Read-only FrameAnalysis dump fingerprint (IB parts/vertex range, VB stride/layout/geometry, DDS format/size/mips/CRC32C, draw context) into a reusable `resource_snapshot` JSON.
+- [x] `catalog_propose_migrations` (`tools/f3_static.py` + `hash_migration.py`) — Old→new hash candidates between two snapshots/dumps with confidence, tier, ambiguity, evidence, `unchanged` list, IB `part_map`, and optional mod `focus_report`.
+- [x] `catalog_promote_migrations` (`tools/f3_static.py` + `hash_migration.py`) — Promotes reviewed candidates (threshold + accept/reject) into a loader-compatible catalog with `migrations` + `migration_meta`.
 - [x] `buf_inspect_binary` (`tools/f3_static.py` + `binary_inspect.py`) — Stride alignment, position/blend/index/vertex-color checks, and EFMI 560 B ShapeKey validation.
 - [x] `tex_inspect_dds` (`tools/f3_static.py` + `dds_inspect.py`) — DX9/DX10 headers, Castagnoli CRC32C, `mip0/1/2` CRC32C, BC1 1-bit alpha, truncation, `>32MiB`, color-space contract (no `texture2ddecoder`).
 - [x] `shader_inspect_bytecode` (`tools/f3_static.py` + `shader_inspect.py`) — MIT DXBC (`RDEF`/`ISGN`/`OSGN`) + DXIL (SM6) / `PSV0` metadata parser + HLSL/ASM BOM (`error X3000`).
