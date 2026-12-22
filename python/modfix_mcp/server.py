@@ -102,27 +102,59 @@ class ModfixContext:
         return env.model_dump(mode="json")
 
 
+def _list_tools(context: ModfixContext) -> list[Tool]:
+    return [
+        Tool(
+            name=spec.name,
+            description=f"[{spec.stage}/{spec.family.value}] {spec.description}",
+            inputSchema=spec.input_schema,
+        )
+        for spec in context.registry.list_active_tools()
+    ]
+
+
+def _call_tool(
+    context: ModfixContext, name: str, arguments: dict[str, Any] | None
+) -> list[TextContent]:
+    result = context.invoke(name, arguments)
+    return [TextContent(type="text", text=json.dumps(result, ensure_ascii=False, indent=2))]
+
+
+# The mcp SDK 2.x lowlevel Server dropped the ``@server.list_tools()`` /
+# ``@server.call_tool()`` decorators in favour of ``on_*`` constructor callbacks
+# that take ``(ctx, params)`` and return full result models. Detect which API the
+# installed SDK exposes so one code path serves both mcp 1.x and 2.x.
+MCP_SDK_HAS_DECORATORS = hasattr(Server, "list_tools") and hasattr(Server, "call_tool")
+
+
 def create_mcp_server(ctx: ModfixContext | None = None) -> Server:
     context = ctx or ModfixContext()
-    server = Server("modfix-mcp")
 
-    @server.list_tools()
-    async def handle_list_tools() -> list[Tool]:
-        return [
-            Tool(
-                name=spec.name,
-                description=f"[{spec.stage}/{spec.family.value}] {spec.description}",
-                inputSchema=spec.input_schema,
-            )
-            for spec in context.registry.list_active_tools()
-        ]
+    if MCP_SDK_HAS_DECORATORS:  # mcp 1.x
+        server = Server("modfix-mcp")
 
-    @server.call_tool()
-    async def handle_call_tool(name: str, arguments: dict[str, Any] | None) -> list[TextContent]:
-        result = context.invoke(name, arguments)
-        return [TextContent(type="text", text=json.dumps(result, ensure_ascii=False, indent=2))]
+        @server.list_tools()
+        async def handle_list_tools() -> list[Tool]:
+            return _list_tools(context)
 
-    return server
+        @server.call_tool()
+        async def handle_call_tool(
+            name: str, arguments: dict[str, Any] | None
+        ) -> list[TextContent]:
+            return _call_tool(context, name, arguments)
+
+        return server
+
+    # mcp 2.x
+    from mcp.types import CallToolResult, ListToolsResult
+
+    async def on_list_tools(_ctx: Any, _params: Any) -> ListToolsResult:
+        return ListToolsResult(tools=_list_tools(context))
+
+    async def on_call_tool(_ctx: Any, params: Any) -> CallToolResult:
+        return CallToolResult(content=_call_tool(context, params.name, params.arguments))
+
+    return Server("modfix-mcp", on_list_tools=on_list_tools, on_call_tool=on_call_tool)
 
 
 async def run_stdio(state_root: Path | None = None) -> None:
