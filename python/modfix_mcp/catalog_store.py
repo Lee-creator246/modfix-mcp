@@ -31,6 +31,10 @@ def _merge_catalog_payload(
     """Ingest declarative JSON catalog in standard, flat {old:new}, or hash_chains format."""
     if not isinstance(payload, dict):
         return
+    # Snapshots and unreviewed migration candidates are inputs to `hash_migration`, never truth:
+    # only catalogs produced by `promote_migration_candidates` feed the resolver.
+    if payload.get("kind") in ("resource_snapshot", "hash_migration_candidates"):
+        return
 
     # 1. Explicit migrations / sample_hash_migrations dict
     for key in ("migrations", "sample_hash_migrations"):
@@ -82,6 +86,8 @@ def _merge_catalog_payload(
         "hash_chains",
         "verified_assets",
         "provenance",
+        "migration_meta",
+        "kind",
     }
     if not any(k in payload for k in ("migrations", "sample_hash_migrations", "verified_hashes", "hash_chains")):
         for k, v in payload.items():

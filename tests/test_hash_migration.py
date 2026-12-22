@@ -1,0 +1,319 @@
+"""Tests for old->new hash migration candidates (snapshot -> propose -> promote -> catalog lookup).
+
+All hashes below are synthetic fixture values (a000…/d000… etc.), not real game hashes.
+"""
+
+from __future__ import annotations
+
+import json
+import math
+import struct
+from pathlib import Path
+
+import pytest
+from modfix_mcp.hash_migration import (
+    CANDIDATES_KIND,
+    build_resource_snapshot,
+    collect_referenced_hashes,
+    parse_dump_filename,
+    promote_migration_candidates,
+    propose_hash_migrations,
+)
+from modfix_mcp.server import ModfixContext
+
+_SHADERS = "vs=11111111-ps=22222222"
+_VB_LAYOUT = (
+    "element[0]:\n  SemanticName: POSITION\n  SemanticIndex: 0\n  Format: R32G32B32_FLOAT\n"
+    "  InputSlot: 0\n  AlignedByteOffset: 0\n"
+    "element[1]:\n  SemanticName: NORMAL\n  SemanticIndex: 0\n  Format: R32G32B32_FLOAT\n"
+    "  InputSlot: 0\n  AlignedByteOffset: 12\n"
+    "element[2]:\n  SemanticName: TANGENT\n  SemanticIndex: 0\n  Format: R32G32B32A32_FLOAT\n"
+    "  InputSlot: 0\n  AlignedByteOffset: 24\n"
+)
+
+
+def _dds_bc7(seed: int, size: int = 64) -> bytes:
+    hdr = bytearray(148)
+    hdr[0:4] = b"DDS "
+    struct.pack_into("<I", hdr, 4, 124)
+    struct.pack_into("<II", hdr, 12, size, size)
+    struct.pack_into("<I", hdr, 28, 1)
+    struct.pack_into("<I", hdr, 80, 0x4)
+    hdr[84:88] = b"DX10"
+    struct.pack_into("<I", hdr, 128, 98)  # BC7_UNORM
+    payload = bytes((seed + i * 31) % 256 for i in range((size // 4) * (size // 4) * 16))
+    return bytes(hdr) + payload
+
+
+def _positions(count: int, scale: tuple[float, float, float]) -> bytes:
+    out = bytearray()
+    golden = math.pi * (3.0 - math.sqrt(5.0))
+    for i in range(count):
+        y = 1.0 - 2.0 * (i + 0.5) / count
+        r = math.sqrt(max(0.0, 1.0 - y * y))
+        x, z = math.cos(golden * i) * r, math.sin(golden * i) * r
+        out += struct.pack("<fff", x * scale[0], y * scale[1], z * scale[2]) + b"\x00" * 28
+    return bytes(out)
+
+
+def _write_mesh(
+    root: Path,
+    *,
+    draw_start: int,
+    ib: str,
+    vb: str,
+    textures: dict[str, tuple[str, bytes]],
+    parts: list[tuple[int, int]],
+    vertex_range: int,
+    index_seed: int,
+    vb_bytes: bytes,
+) -> None:
+    total = max(fi + c for fi, c in parts)
+    idx = struct.pack(f"<{total}H", *[(i * index_seed) % vertex_range for i in range(total)])
+    vcount = len(vb_bytes) // 40
+    for n, (fi, cnt) in enumerate(parts):
+        d = f"{draw_start + n:06d}"
+        (root / f"{d}-ib={ib}-{_SHADERS}.txt").write_text(
+            f"byte offset: 0\nfirst index: {fi}\nindex count: {cnt}\n"
+            "topology: trianglelist\nformat: DXGI_FORMAT_R16_UINT\n\n0 1 2\n",
+            encoding="utf-8",
+        )
+        (root / f"{d}-ib={ib}-{_SHADERS}.buf").write_bytes(idx)
+        (root / f"{d}-vb0={vb}-{_SHADERS}.txt").write_text(
+            f"stride: 40\nfirst vertex: 0\nvertex count: {vcount}\ntopology: trianglelist\n"
+            + _VB_LAYOUT
+            + "\nvb0[0]+000 POSITION: 0, 0, 0\n",
+            encoding="utf-8",
+        )
+        (root / f"{d}-vb0={vb}-{_SHADERS}.buf").write_bytes(vb_bytes)
+        for slot, (th, data) in textures.items():
+            (root / f"{d}-{slot}={th}-{_SHADERS}.dds").write_bytes(data)
+
+
+def _make_dumps(tmp_path: Path) -> tuple[Path, Path]:
+    old = tmp_path / "FA_old"
+    new = tmp_path / "FA_new"
+    old.mkdir()
+    new.mkdir()
+    # Body: 3 sub-mesh parts, grows slightly in the new version.
+    _write_mesh(
+        old,
+        draw_start=10,
+        ib="a0000001",
+        vb="b0000001",
+        textures={"ps-t0": ("c0000001", _dds_bc7(1)), "ps-t1": ("c0000009", _dds_bc7(9))},
+        parts=[(0, 600), (600, 300), (900, 300)],
+        vertex_range=400,
+        index_seed=1,
+        vb_bytes=_positions(400, (1.0, 2.0, 0.5)),
+    )
+    _write_mesh(
+        new,
+        draw_start=20,
+        ib="d0000001",
+        vb="e0000001",
+        # ps-t1 keeps identical bytes under a new hash -> "exact".
+        textures={"ps-t0": ("f0000001", _dds_bc7(101)), "ps-t1": ("f0000009", _dds_bc7(9))},
+        parts=[(0, 620), (620, 300), (920, 300)],
+        vertex_range=410,
+        index_seed=1,
+        vb_bytes=_positions(410, (1.0, 2.0, 0.5)),
+    )
+    # Face: same counts as before, different content; same texture format/size as body ps-t0.
+    _write_mesh(
+        old,
+        draw_start=30,
+        ib="a0000002",
+        vb="b0000002",
+        textures={"ps-t0": ("c0000002", _dds_bc7(2))},
+        parts=[(0, 240)],
+        vertex_range=80,
+        index_seed=1,
+        vb_bytes=_positions(80, (1.0, 1.0, 1.0)),
+    )
+    _write_mesh(
+        new,
+        draw_start=40,
+        ib="d0000002",
+        vb="e0000002",
+        textures={"ps-t0": ("f0000002", _dds_bc7(102))},
+        parts=[(0, 240)],
+        vertex_range=80,
+        index_seed=7,
+        vb_bytes=_positions(80, (1.0, 1.0, 1.0)),
+    )
+    # Weapon: unchanged across versions (same hash on both sides).
+    for root, start in ((old, 50), (new, 60)):
+        _write_mesh(
+            root,
+            draw_start=start,
+            ib="a0000003",
+            vb="b0000003",
+            textures={},
+            parts=[(0, 96)],
+            vertex_range=40,
+            index_seed=3,
+            vb_bytes=_positions(40, (0.2, 0.2, 3.0)),
+        )
+    return old, new
+
+
+def _by_old(doc: dict) -> dict[str, dict]:
+    return {c["old_hash"]: c for c in doc["candidates"]}
+
+
+def test_parse_dump_filename_splits_own_slot_and_shader_context() -> None:
+    meta = parse_dump_filename("000123-ps-t0=c0000001-vs=11111111-ps=22222222.dds")
+    assert meta == {
+        "draw_id": "000123",
+        "slot": "ps-t0",
+        "hash": "c0000001",
+        "shaders": {"vs": "11111111", "ps": "22222222"},
+        "ext": ".dds",
+    }
+    assert parse_dump_filename("000001-ib=A0000001-vs=11111111.txt")["slot"] == "ib"
+    assert parse_dump_filename("log.txt") is None
+
+
+def test_snapshot_fingerprints_buffers_textures_and_draw_context(tmp_path: Path) -> None:
+    old, _ = _make_dumps(tmp_path)
+    snap = build_resource_snapshot(old, game_id="GIMI", game_version="1.0")
+    assert snap["kind"] == "resource_snapshot"
+    assert snap["game_id"] == "gimi"
+    assert snap["resource_counts"] == {"ib": 3, "texture": 3, "vb": 3}
+    body = snap["resources"]["a0000001"]
+    assert body["ib"]["index_count"] == 1200
+    assert body["ib"]["vertex_range"] == 400
+    assert body["ib"]["parts"] == [[0, 600], [600, 300], [900, 300]]
+    vb = snap["resources"]["b0000001"]["vb"]
+    assert vb["stride"] == 40 and vb["vertex_count"] == 400
+    assert vb["layout"][0] == "POSITION0:R32G32B32_FLOAT"
+    assert "geometry" in vb
+    tex = snap["resources"]["c0000001"]
+    assert tex["texture"]["format"] == "BC7_UNORM"
+    assert ["a0000001", "ps-t0"] in tex["contexts"]
+    # Snapshot must be JSON-serializable (no raw bytes or sets leak out).
+    json.dumps(snap)
+
+
+def test_propose_matches_by_layout_and_context_and_reports_unchanged(tmp_path: Path) -> None:
+    old, new = _make_dumps(tmp_path)
+    doc = propose_hash_migrations(old, new, game_id="gimi", from_version="1.0", to_version="1.1")
+    assert doc["kind"] == CANDIDATES_KIND
+    cands = _by_old(doc)
+
+    assert cands["a0000001"]["new_hash"] == "d0000001"
+    assert cands["a0000001"]["tier"] == "high"
+    assert cands["a0000002"]["new_hash"] == "d0000002"
+    assert cands["b0000001"]["new_hash"] == "e0000001"
+    assert cands["b0000002"]["new_hash"] == "e0000002"
+    # Same format/size textures are told apart only by draw context.
+    assert cands["c0000001"]["new_hash"] == "f0000001"
+    assert cands["c0000002"]["new_hash"] == "f0000002"
+    assert cands["c0000001"]["evidence"]["draw_context"] == 1.0
+    assert not cands["c0000001"]["ambiguous"]
+    # Identical bytes under a new hash.
+    assert cands["c0000009"]["new_hash"] == "f0000009"
+    assert cands["c0000009"]["tier"] == "exact"
+    assert cands["c0000009"]["confidence"] == 1.0
+    # Unchanged resources are never remapped.
+    assert {"a0000003", "b0000003"} <= set(doc["unchanged"])
+    assert "a0000003" not in cands
+    # Sub-mesh part map for match_first_index updates.
+    assert cands["a0000001"]["part_map"][1] == {
+        "old_first_index": 600,
+        "new_first_index": 620,
+        "old_index_count": 300,
+        "new_index_count": 300,
+    }
+    assert doc["summary"]["unmatched_old_count"] == 0
+    json.dumps(doc)
+
+
+def test_textures_without_context_are_capped_and_flagged_ambiguous(tmp_path: Path) -> None:
+    old, new = _make_dumps(tmp_path)
+    old_snap = build_resource_snapshot(old)
+    new_snap = build_resource_snapshot(new)
+    for snap in (old_snap, new_snap):
+        for rec in snap["resources"].values():
+            rec.pop("contexts", None)
+    doc = propose_hash_migrations(old_snap, new_snap)
+    cands = _by_old(doc)
+    for h in ("c0000001", "c0000002"):
+        assert cands[h]["ambiguous"] is True
+        assert cands[h]["tier"] != "high"
+        assert cands[h]["evidence"].get("capped_no_context") is True
+
+
+def test_focus_report_from_mod_ini(tmp_path: Path) -> None:
+    old, new = _make_dumps(tmp_path)
+    mod = tmp_path / "Mods" / "BodyMod"
+    mod.mkdir(parents=True)
+    (mod / "mod.ini").write_text(
+        "[TextureOverrideBody]\nhash = a0000001\nmatch_first_index = 600\n"
+        "[TextureOverrideWeapon]\nhash = a0000003\n"
+        "[TextureOverrideGhost]\nhash = 99990000\n",
+        encoding="utf-8",
+    )
+    # GBK-encoded INI with Chinese comment must not crash collection.
+    (mod / "extra.ini").write_bytes(
+        "; 中文注释\n[TextureOverrideFace]\nhash = a0000002\n".encode("gbk")
+    )
+    refs = collect_referenced_hashes(mod)
+    assert set(refs) == {"a0000001", "a0000002", "a0000003", "99990000"}
+
+    doc = propose_hash_migrations(old, new, focus_hashes=list(refs))
+    items = {i["hash"]: i for i in doc["focus_report"]["items"]}
+    assert items["a0000001"]["status"] == "candidate"
+    assert items["a0000001"]["new_hash"] == "d0000001"
+    assert items["a0000003"]["status"] == "unchanged"
+    assert items["99990000"]["status"] == "not_in_old_snapshot"
+
+
+def test_promote_filters_by_confidence_review_lists_and_feeds_lookup(tmp_path: Path) -> None:
+    old, new = _make_dumps(tmp_path)
+    doc = propose_hash_migrations(old, new, game_id="gimi", from_version="1.0", to_version="1.1")
+    # Make one candidate weak and one ambiguous to exercise filtering.
+    for c in doc["candidates"]:
+        if c["old_hash"] == "b0000002":
+            c["confidence"], c["tier"] = 0.5, "low"
+        if c["old_hash"] == "c0000002":
+            c["ambiguous"] = True
+
+    cat = promote_migration_candidates(doc, reject=["a0000002"])
+    assert cat["migrations"]["a0000001"] == "d0000001"
+    assert cat["migrations"]["c0000009"] == "f0000009"
+    assert "a0000002" not in cat["migrations"]  # rejected
+    assert "b0000002" not in cat["migrations"]  # below threshold
+    assert "c0000002" not in cat["migrations"]  # ambiguous
+    meta = cat["migration_meta"]["a0000001"]
+    assert meta["source"] == "auto_candidate" and meta["reviewed"] is False
+    assert meta["part_map"][0]["old_first_index"] == 0
+
+    reviewed = promote_migration_candidates(doc, accept=["b0000002", "c0000002"])
+    assert reviewed["migrations"]["b0000002"] == "e0000002"
+    assert reviewed["migration_meta"]["c0000002"]["reviewed"] is True
+
+    with pytest.raises(ValueError):
+        promote_migration_candidates(doc, accept=["a0000001"], reject=["a0000001"])
+    with pytest.raises(ValueError):
+        promote_migration_candidates({"kind": "resource_snapshot"})
+
+    # Promoted catalog resolves through the normal loader; raw candidates do not.
+    promoted_path = tmp_path / "gimi_migrations_1.0_to_1.1.json"
+    promoted_path.write_text(json.dumps(cat), encoding="utf-8")
+    cand_path = tmp_path / "gimi_candidates.json"
+    cand_path.write_text(json.dumps(doc), encoding="utf-8")
+    ctx = ModfixContext(state_root=tmp_path / ".modfix", session_id="s_mig")
+    hit = ctx.invoke(
+        "hash_lookup_catalog",
+        {"game_id": "gimi", "hashes": ["a0000001"], "catalog_path": str(promoted_path)},
+    )
+    assert hit["data"]["matches"][0]["status"] == "outdated"
+    assert hit["data"]["matches"][0]["new_hash"] == "d0000001"
+    miss = ctx.invoke(
+        "hash_lookup_catalog",
+        {"game_id": "gimi", "hashes": ["a0000001"], "catalog_path": str(cand_path)},
+    )
+    assert miss["data"]["matches"][0]["status"] == "unknown"
+
