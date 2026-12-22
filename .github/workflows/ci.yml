@@ -1,0 +1,116 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  PYTHONUTF8: "1"
+  CARGO_TERM_COLOR: always
+
+jobs:
+  python:
+    name: Python ${{ matrix.python }} · mcp ${{ matrix.mcp }} · ${{ matrix.os }}
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest]
+        python: ["3.11", "3.13"]
+        # locked = the mcp 1.x version pinned in uv.lock; 2.x = newest mcp 2.x release
+        mcp: ["locked", "2.x"]
+        include:
+          - os: windows-latest
+            python: "3.13"
+            mcp: "locked"
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: astral-sh/setup-uv@v6
+        with:
+          python-version: ${{ matrix.python }}
+
+      - name: Install (uv.lock)
+        run: uv sync --locked --extra dev
+
+      - name: Upgrade to mcp 2.x
+        if: matrix.mcp == '2.x'
+        run: uv pip install "mcp>=2,<3"
+
+      - name: Show versions
+        run: uv run --no-sync python -c "import sys, importlib.metadata as m; print(sys.version); print('mcp', m.version('mcp'), '| pydantic', m.version('pydantic'))"
+
+      - name: Pytest (python_fallback backend)
+        run: uv run --no-sync pytest -q --tb=short
+
+      - name: Ruff
+        run: uv run --no-sync ruff check python tests scripts
+
+      - name: Doctor invariants
+        run: uv run --no-sync python scripts/ci_doctor_check.py --expect-backend python_fallback
+
+  rust:
+    name: Rust workspace
+    runs-on: ubuntu-latest
+    env:
+      RUSTFLAGS: -D warnings
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.13"
+
+      - uses: dtolnay/rust-toolchain@stable
+
+      - uses: Swatinem/rust-cache@v2
+
+      - name: cargo check (zero warnings)
+        run: cargo check --workspace --all-targets --locked
+
+      # modfix-py is a PyO3 cdylib built with `extension-module`; its test harness
+      # cannot link against libpython on Linux. It has no Rust tests and is covered
+      # by the `native` job below instead.
+      - name: cargo test
+        run: cargo test --workspace --exclude modfix-py --locked
+
+  native:
+    name: Native extension (Rust + Python parity)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: astral-sh/setup-uv@v6
+        with:
+          python-version: "3.13"
+
+      - uses: dtolnay/rust-toolchain@stable
+
+      - uses: Swatinem/rust-cache@v2
+
+      - name: Install (uv.lock)
+        run: uv sync --locked --extra dev --extra native
+
+      - name: Build _modfix_native
+        run: uv run --no-sync maturin develop --uv --manifest-path crates/modfix-py/Cargo.toml
+
+      - name: Doctor reports rust_pyo3 backend
+        run: uv run --no-sync python scripts/ci_doctor_check.py --expect-backend rust_pyo3
+
+      - name: Pytest (rust_pyo3 backend)
+        run: uv run --no-sync pytest -q --tb=short
+
+      - name: Pytest (python_fallback parity, native import blocked)
+        run: >-
+          uv run --no-sync python -c
+          "import sys; sys.modules['_modfix_native'] = None; import pytest;
+          raise SystemExit(pytest.main(['-q', '--tb=short']))"
