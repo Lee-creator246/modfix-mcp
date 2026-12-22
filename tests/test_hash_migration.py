@@ -317,3 +317,38 @@ def test_promote_filters_by_confidence_review_lists_and_feeds_lookup(tmp_path: P
     )
     assert miss["data"]["matches"][0]["status"] == "unknown"
 
+
+def test_mcp_tools_snapshot_propose_promote_roundtrip(tmp_path: Path) -> None:
+    old, new = _make_dumps(tmp_path)
+    ctx = ModfixContext(state_root=tmp_path / ".modfix", session_id="s_mig_tools")
+
+    snap = ctx.invoke(
+        "catalog_snapshot_resources",
+        {"dump_dir": str(old), "game_id": "gimi", "game_version": "1.0", "anonymize": True},
+    )
+    assert snap["ok"] is True
+    snap_path = Path(snap["data"]["staged_snapshot_path"])
+    assert snap_path.is_file()
+    assert json.loads(snap_path.read_text(encoding="utf-8"))["provenance"]["source_dir"] == (
+        "<redacted>"
+    )
+
+    prop = ctx.invoke(
+        "catalog_propose_migrations",
+        {
+            "old_source": str(snap_path),  # reuse the pre-update snapshot
+            "new_source": str(new),
+            "game_id": "gimi",
+            "to_version": "1.1",
+        },
+    )
+    assert prop["ok"] is True
+    cand_path = prop["data"]["staged_candidates_path"]
+    assert Path(cand_path).name == "gimi_migration_candidates_1.0_to_1.1.json"
+
+    promo = ctx.invoke("catalog_promote_migrations", {"candidates_path": cand_path})
+    assert promo["ok"] is True
+    assert promo["data"]["migrations"]["a0000001"] == "d0000001"
+    assert Path(promo["data"]["staged_catalog_path"]).name == "gimi_migrations_1.0_to_1.1.json"
+    # Nothing was written into the dump folders.
+    assert not any(p.suffix == ".json" for p in old.iterdir())

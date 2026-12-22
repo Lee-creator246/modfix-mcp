@@ -68,7 +68,7 @@ def test_mcp_server_list_and_call_tools_enforce_scoping_and_unknown_tool_envelop
         async with _ToolClient(server) as client:
             # 1. Default active tools exclude P1 dump family
             tool_names = await client.list_tool_names()
-            assert len(tool_names) == 30
+            assert len(tool_names) == 33
             assert "dump_parse_frame_analysis" not in tool_names
 
             # 2. Calling a disabled family tool returns structured error envelope
@@ -81,12 +81,12 @@ def test_mcp_server_list_and_call_tools_enforce_scoping_and_unknown_tool_envelop
             assert u_payload["ok"] is False
             assert "unknown tool" in u_payload["error"].lower()
 
-            # 4. Enabling dump via mcp_scope_tools exposes all 34 tools immediately
+            # 4. Enabling dump via mcp_scope_tools exposes all 37 tools immediately
             s_payload = await client.call("mcp_scope_tools", {"enable_families": ["dump"]})
             assert s_payload["ok"] is True
-            assert s_payload["data"]["exposed_count"] == 34
+            assert s_payload["data"]["exposed_count"] == 37
 
-            assert len(await client.list_tool_names()) == 34
+            assert len(await client.list_tool_names()) == 37
 
     asyncio.run(_run())
 
@@ -139,8 +139,8 @@ def test_cli_doctor_reports_rules_and_does_not_create_stray_state_dir(
     code = cli_main(["doctor"])
     assert code == 0
     out = json.loads(capsys.readouterr().out)
-    assert out["registered_tools_total"] == 34
-    assert out["default_active_tools"] == 30
+    assert out["registered_tools_total"] == 37
+    assert out["default_active_tools"] == 33
     assert sorted(out["game_rule_packs"]) == ["efmi", "gimi", "srmi", "wwmi", "zzmi"]
     # Running read-only doctor must NOT leave behind an empty .modfix folder in CWD
     assert not (tmp_path / ".modfix").exists()

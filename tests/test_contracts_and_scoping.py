@@ -1,4 +1,4 @@
-"""Verify all 34 atomic/orchestrator tools, Tool Family Scoping, and read/write destructive boundaries."""
+"""Verify all 37 atomic/orchestrator tools, Tool Family Scoping, and read/write destructive boundaries."""
 
 from pathlib import Path
 
@@ -9,7 +9,7 @@ from modfix_mcp.server import ModfixContext
 def test_registered_tool_count_and_single_write_gate(tmp_path: Path) -> None:
     ctx = ModfixContext(state_root=tmp_path / ".modfix")
     all_tools = ctx.registry.list_all_tools()
-    assert len(all_tools) == 34
+    assert len(all_tools) == 37
 
     destructive_names = sorted(t.name for t in all_tools if t.destructive)
     assert destructive_names == ["tx_apply_patch", "tx_rollback"]

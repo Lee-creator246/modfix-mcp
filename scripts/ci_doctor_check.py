@@ -15,8 +15,8 @@ import subprocess
 import sys
 from pathlib import Path
 
-EXPECTED_TOOLS_TOTAL = 34
-EXPECTED_ACTIVE_TOOLS = 30
+EXPECTED_TOOLS_TOTAL = 37
+EXPECTED_ACTIVE_TOOLS = 33
 EXPECTED_RULE_PACKS = 5
 
 
