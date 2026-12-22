@@ -159,6 +159,23 @@ def register(ctx: ModfixContext) -> None:
         if already_applied and not allow_non_idempotent:
             return _reject("rejected_already_applied")
 
+        # Never overwrite an existing file when disabling via rename (e.g. a previously
+        # disabled `DISABLED_mod.ini`); losing it would be unrecoverable.
+        rename_targets: set[str] = set()
+        for op in plan.get("operations", []):
+            rename_rel = op.get("rename_to")
+            if rename_rel is None:
+                continue
+            dest = _resolve_within_root(mod_root, rename_rel)
+            assert dest is not None
+            key = os.path.normcase(str(dest))
+            if dest.exists() or key in rename_targets:
+                return _reject(
+                    "rejected_rename_target_exists",
+                    skipped=[{"path": rename_rel, "reason": "rename_target_already_exists"}],
+                )
+            rename_targets.add(key)
+
         # 1. Verify preconditions & snapshot backups before mutating any file
         snapshot_dir = ctx.state_root / "snapshots" / tx_id
         snapshot_dir.mkdir(parents=True, exist_ok=True)
@@ -195,13 +212,17 @@ def register(ctx: ModfixContext) -> None:
                     rename_rel = op["rename_to"]
                     dest = _resolve_within_root(mod_root, rename_rel)
                     assert dest is not None
+                    if dest.exists():
+                        raise FileExistsError(f"rename target appeared during tx: {rename_rel}")
+                    # Hash the bytes actually being moved (earlier ops may have rewritten them).
+                    moved_sha = hashlib.sha256(full.read_bytes()).hexdigest()
                     dest.parent.mkdir(parents=True, exist_ok=True)
                     os.replace(full, dest)
                     applied.append(
                         AppliedFile(
                             rel_path=rel,
-                            before_sha256=before_sha,
-                            after_sha256=before_sha,
+                            before_sha256=moved_sha,
+                            after_sha256=moved_sha,
                             renamed_to=rename_rel,
                         )
                     )

@@ -78,3 +78,27 @@ def test_idempotency_released_after_rollback(tmp_path: Path) -> None:
     assert rb["verified_sha256_match"] is True
     again = ctx.invoke("tx_apply_patch", {"plan_id": plan["plan_id"]})["data"]
     assert again["status"] == "committed"
+
+
+# 3. Disable-rename must not overwrite an existing DISABLED_ file ---------------------
+
+
+def test_disable_rename_rejected_when_disabled_file_exists(tmp_path: Path) -> None:
+    ctx = ModfixContext(state_root=tmp_path / ".modfix")
+    mod = _make_mod(tmp_path, "ModA", b"[TextureOverrideA]\nhash = 1234abcd\n")
+    older_disabled = b"[TextureOverrideOld]\nhash = deadbeef\n"
+    (mod / "DISABLED_mod.ini").write_bytes(older_disabled)
+
+    h = ctx.invoke("ini_parse_cst", {"mod_root": str(mod), "entry_ini": "mod.ini"})["data"]["cst_handle"]
+    plan = ctx.invoke(
+        "patch_plan_ini",
+        {"cst_handle": h, "game_id": "gimi", "operations": ["disable_conflicting_mod"]},
+    )["data"]
+    res = ctx.invoke("tx_apply_patch", {"plan_id": plan["plan_id"], "human_confirmed": True})["data"]
+
+    assert res["status"] == "rejected_rename_target_exists"
+    assert res["skipped_mods"] == [
+        {"path": "DISABLED_mod.ini", "reason": "rename_target_already_exists"}
+    ]
+    assert (mod / "DISABLED_mod.ini").read_bytes() == older_disabled
+    assert (mod / "mod.ini").exists()
