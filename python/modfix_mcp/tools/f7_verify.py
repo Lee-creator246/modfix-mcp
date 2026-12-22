@@ -18,6 +18,13 @@ from ..contracts import ToolFamily, VerificationResult
 from ..external_tools import resolve_external_tool
 from ..native_bridge import inspect_dds_bytes, parse_ini_cst, render_ini_cst
 from ..registry import ToolSpec
+from ..render_judgment import (
+    OUTCOME_FAIL,
+    OUTCOME_INCONCLUSIVE,
+    OUTCOME_PASS,
+    judge_render_outcome,
+    resolve_fix_intent,
+)
 from ..render_preview import VIEW_NAMES, render_mesh_multiview
 from ..scene_viewer import assemble_mod_scene, generate_interactive_viewer_html
 
@@ -256,6 +263,44 @@ def _try_run_flip_cli(flip_bin: str, ref_path: Path, cand_path: Path) -> dict[st
     mean_val = float(mean_m.group(1))
     peak_val = float(max_m.group(1)) if max_m else mean_val
     return {"mean_error": round(mean_val, 6), "peak_error": round(peak_val, 6)}
+
+
+def _same_bytes(a: Path, b: Path) -> bool:
+    try:
+        if a.resolve() == b.resolve():
+            return True
+        return a.stat().st_size == b.stat().st_size and a.read_bytes() == b.read_bytes()
+    except OSError:
+        return False
+
+
+def _compare_image_pair(
+    ref_path: Path, cand_path: Path, flip_bin: str | None, prefer_flip_cli: bool
+) -> dict[str, Any]:
+    """Compare one image pair. Returns metrics, or ``{"error": reason, ...}`` if it can't compare."""
+    if not ref_path.exists() or not cand_path.exists():
+        return {"error": "missing_image_file"}
+    if flip_bin and prefer_flip_cli:
+        flip_metrics = _try_run_flip_cli(flip_bin, ref_path, cand_path)
+        if flip_metrics is not None:
+            return {"backend": "nvlabs_flip_cli", **flip_metrics}
+    try:
+        rw, rh, r_rgb = _load_rgb_image(ref_path)
+        cw, ch, c_rgb = _load_rgb_image(cand_path)
+    except (OSError, ValueError, zlib.error) as exc:
+        return {"error": f"decode_error: {exc}"}
+    if (rw, rh) != (cw, ch):
+        return {
+            "error": "dimension_mismatch",
+            "reference_dims": [rw, rh],
+            "candidate_dims": [cw, ch],
+        }
+    return {
+        "backend": "builtin_perceptual_diff",
+        "width": rw,
+        "height": rh,
+        **_compute_perceptual_diff(r_rgb, c_rgb),
+    }
 
 
 def register(ctx: ModfixContext) -> None:
@@ -505,16 +550,26 @@ def register(ctx: ModfixContext) -> None:
         flip_exe: str | None = None,
         renderer_hint: str = "offline_multiview",
         vlm_defect_notes: list[str] | None = None,
+        fix_intent: str | None = None,
+        baseline_images: list[str] | None = None,
+        min_change_mean_error: float = 0.005,
+        min_change_peak_error: float = 0.10,
     ) -> dict[str, Any]:
-        """Offline multi-view perceptual regression diff (NVlabs/flip CLI or built-in Rec.709 perceptual diff).
+        """Intent-aware offline multi-view perceptual verification.
 
-        This is the ONLY offline verification pathway permitted to set render_verified=True,
-        and ONLY when at least one valid rendered reference/candidate pair passes error thresholds
-        with zero blocking VLM defect notes.
+        ``reference_images`` are known-good *target* renders; ``baseline_images`` are pre-fix renders.
+        The verdict (``render_outcome`` = pass / fail / inconclusive) depends on ``fix_intent``
+        (see ``render_judgment``). This is the ONLY offline pathway permitted to set
+        render_verified=True, and only on ``pass``.
         """
-        refs = reference_images or []
-        cands = candidate_images or []
+        refs = list(reference_images or [])
+        bases = list(baseline_images or [])
+        cands = list(candidate_images or [])
         vlm_defects = [n.strip() for n in (vlm_defect_notes or []) if n and n.strip()]
+
+        intent, intent_source = resolve_fix_intent(
+            fix_intent, has_reference=bool(refs), has_baseline=bool(bases)
+        )
 
         flip_bin: str | None = None
         if flip_exe or prefer_flip_cli:
@@ -529,160 +584,142 @@ def register(ctx: ModfixContext) -> None:
         checks: list[dict[str, Any]] = [
             {"check": "tx_ledger_present", "ok": tx_entry is not None, "tx_id": tx_id},
             {"check": "vlm_defect_audit_clean", "ok": len(vlm_defects) == 0, "defects": vlm_defects},
+            {
+                "check": "fix_intent_known",
+                "ok": intent is not None,
+                "fix_intent": intent,
+                "source": intent_source,
+            },
         ]
 
-        if not refs or not cands:
+        def _envelope(
+            verdict: dict[str, Any], views: list[dict[str, Any]], backend: str
+        ) -> dict[str, Any]:
+            outcome = verdict["render_outcome"]
+            return {
+                "status": verdict["status"],
+                "render_outcome": outcome,
+                "reason": verdict.get("reason", ""),
+                "fix_intent": verdict.get("fix_intent", intent),
+                "fix_intent_source": verdict.get("fix_intent_source", intent_source),
+                "tx_id": tx_id,
+                "static_verified": tx_entry is not None,
+                "render_verified": outcome == OUTCOME_PASS,
+                "renderer_hint": renderer_hint,
+                "flip_cli_detected": flip_bin is not None,
+                "flip_cli_path": flip_bin,
+                "backend": backend,
+                "view_count": len(views),
+                "views": views,
+                "verdict": verdict,
+                "checks": checks,
+            }
+
+        if not cands or not (refs or bases):
             checks.append(
                 {
                     "check": "rendered_view_pairs_present",
                     "ok": False,
-                    "reason": "No reference/candidate rendered views provided.",
+                    "reason": "No candidate views, or neither reference nor baseline views provided.",
                 }
             )
-            return {
+            verdict = {
+                "render_outcome": OUTCOME_INCONCLUSIVE,
                 "status": "awaiting_rendered_views",
-                "tx_id": tx_id,
-                "static_verified": tx_entry is not None,
-                "render_verified": False,
-                "renderer_hint": renderer_hint,
-                "flip_cli_detected": flip_bin is not None,
-                "flip_cli_path": flip_bin,
-                "backend": "none",
-                "view_count": 0,
-                "views": [],
-                "checks": checks,
+                "reason": "No reference/baseline/candidate rendered views provided.",
             }
+            return _envelope(verdict, [], "none")
 
-        if len(refs) != len(cands):
+        mismatched = [
+            (name, len(seq))
+            for name, seq in (("reference", refs), ("baseline", bases))
+            if seq and len(seq) != len(cands)
+        ]
+        if mismatched:
             checks.append(
                 {
                     "check": "rendered_view_pair_alignment",
                     "ok": False,
-                    "reference_count": len(refs),
                     "candidate_count": len(cands),
+                    **{f"{name}_count": n for name, n in mismatched},
                 }
             )
-            return {
+            verdict = {
+                "render_outcome": OUTCOME_INCONCLUSIVE,
                 "status": "view_pair_count_mismatch",
-                "tx_id": tx_id,
-                "static_verified": tx_entry is not None,
-                "render_verified": False,
-                "renderer_hint": renderer_hint,
-                "flip_cli_detected": flip_bin is not None,
-                "flip_cli_path": flip_bin,
-                "backend": "none",
-                "view_count": 0,
-                "views": [],
-                "checks": checks,
+                "reason": "Reference/baseline view count differs from candidate view count.",
             }
+            return _envelope(verdict, [], "none")
+
+        used_backends: set[str] = set()
+        cache: dict[tuple[str, str], dict[str, Any]] = {}
+
+        def _cmp(a: str, b: str) -> dict[str, Any]:
+            key = (a, b)
+            if key not in cache:
+                res = _compare_image_pair(Path(a), Path(b), flip_bin, prefer_flip_cli)
+                if "backend" in res:
+                    used_backends.add(res["backend"])
+                cache[key] = res
+            return cache[key]
 
         views: list[dict[str, Any]] = []
-        used_backends: set[str] = set()
-        all_views_ok = True
+        for idx, c_str in enumerate(cands):
+            view: dict[str, Any] = {"view_index": idx, "candidate": c_str}
+            if refs:
+                view["reference"] = refs[idx]
+                view["vs_reference"] = _cmp(refs[idx], c_str)
+            if bases:
+                view["baseline"] = bases[idx]
+                view["vs_baseline"] = _cmp(bases[idx], c_str)
+            if refs and bases:
+                view["baseline_vs_reference"] = _cmp(refs[idx], bases[idx])
+            views.append(view)
 
-        for idx, (r_str, c_str) in enumerate(zip(refs, cands, strict=True)):
-            r_path = Path(r_str)
-            c_path = Path(c_str)
-            if not r_path.exists() or not c_path.exists():
-                all_views_ok = False
-                views.append(
-                    {
-                        "view_index": idx,
-                        "reference": r_str,
-                        "candidate": c_str,
-                        "ok": False,
-                        "reason": "missing_image_file",
-                    }
-                )
-                continue
+        verdict = judge_render_outcome(
+            fix_intent=intent,
+            intent_source=intent_source,
+            views=views,
+            has_reference=bool(refs),
+            has_baseline=bool(bases),
+            vlm_defects=vlm_defects,
+            max_mean_error=max_mean_error,
+            max_peak_error=max_peak_error,
+            min_change_mean_error=min_change_mean_error,
+            min_change_peak_error=min_change_peak_error,
+        )
 
-            metrics: dict[str, float] | None = None
-            backend = "builtin_perceptual_diff"
-            dims: dict[str, int] = {}
+        # Flatten the primary comparison onto each view for quick reading (and backwards compat).
+        primary_key = "vs_reference" if refs else "vs_baseline"
+        for v in views:
+            primary = v.get(primary_key) or {}
+            if "error" in primary:
+                v["reason"] = primary["error"]
+                for k in ("reference_dims", "candidate_dims"):
+                    if k in primary:
+                        v[k] = primary[k]
+            else:
+                for k in ("backend", "width", "height", "mean_error", "peak_error", "psnr_db"):
+                    if k in primary:
+                        v[k] = primary[k]
 
-            if flip_bin and prefer_flip_cli:
-                flip_metrics = _try_run_flip_cli(flip_bin, r_path, c_path)
-                if flip_metrics is not None:
-                    metrics = flip_metrics
-                    backend = "nvlabs_flip_cli"
-
-            if metrics is None:
-                try:
-                    rw, rh, r_rgb = _load_rgb_image(r_path)
-                    cw, ch, c_rgb = _load_rgb_image(c_path)
-                except (OSError, ValueError, zlib.error) as exc:
-                    all_views_ok = False
-                    views.append(
-                        {
-                            "view_index": idx,
-                            "reference": r_str,
-                            "candidate": c_str,
-                            "ok": False,
-                            "reason": f"decode_error: {exc}",
-                        }
-                    )
-                    continue
-
-                dims = {"width": rw, "height": rh}
-                if (rw, rh) != (cw, ch):
-                    all_views_ok = False
-                    views.append(
-                        {
-                            "view_index": idx,
-                            "reference": r_str,
-                            "candidate": c_str,
-                            "ok": False,
-                            "reason": "dimension_mismatch",
-                            "reference_dims": [rw, rh],
-                            "candidate_dims": [cw, ch],
-                        }
-                    )
-                    continue
-                metrics = _compute_perceptual_diff(r_rgb, c_rgb)
-
-            used_backends.add(backend)
-            view_ok = (
-                metrics["mean_error"] <= max_mean_error
-                and metrics["peak_error"] <= max_peak_error
-            )
-            if not view_ok:
-                all_views_ok = False
-            views.append(
-                {
-                    "view_index": idx,
-                    "reference": str(r_path.resolve()),
-                    "candidate": str(c_path.resolve()),
-                    "backend": backend,
-                    **dims,
-                    **metrics,
-                    "ok": view_ok,
-                }
-            )
-
-        render_verified = bool(views) and all_views_ok and len(vlm_defects) == 0
         checks.append(
             {
-                "check": "perceptual_regression_diff",
-                "ok": all_views_ok,
+                "check": "intent_aware_render_judgment",
+                "ok": verdict["render_outcome"] == OUTCOME_PASS,
+                "render_outcome": verdict["render_outcome"],
+                "status": verdict["status"],
+                "fix_intent": intent,
                 "max_mean_error": max_mean_error,
                 "max_peak_error": max_peak_error,
+                "min_change_mean_error": min_change_mean_error,
+                "min_change_peak_error": min_change_peak_error,
                 "passed_views": sum(1 for v in views if v.get("ok")),
                 "total_views": len(views),
             }
         )
-        return {
-            "status": "verified" if render_verified else "visual_regression_failed",
-            "tx_id": tx_id,
-            "static_verified": tx_entry is not None,
-            "render_verified": render_verified,
-            "renderer_hint": renderer_hint,
-            "flip_cli_detected": flip_bin is not None,
-            "flip_cli_path": flip_bin,
-            "backend": ",".join(sorted(used_backends)) if used_backends else "none",
-            "view_count": len(views),
-            "views": views,
-            "checks": checks,
-        }
+        backend = ",".join(sorted(used_backends)) if used_backends else "none"
+        return _envelope(verdict, views, backend)
 
     def engine_patch_adapter(
         engine: str,
@@ -897,105 +934,193 @@ def register(ctx: ModfixContext) -> None:
         max_peak_error: float = 0.25,
         prefer_flip_cli: bool = False,
         vlm_defect_notes: list[str] | None = None,
+        fix_intent: str | None = None,
+        baseline_position_buf: str | None = None,
+        baseline_index_buf: str | None = None,
+        min_change_mean_error: float = 0.005,
+        min_change_peak_error: float = 0.10,
     ) -> dict[str, Any]:
-        """Headless zero-GPU software multi-view 3D preview renderer with optional before/after visual diff loop."""
+        """Headless zero-GPU multi-view preview with an intent-aware before/after verdict.
+
+        ``reference_*`` buffers are a known-good *target*. ``baseline_*`` buffers are the pre-fix
+        state; when omitted and ``tx_id`` is given they are resolved from the tx snapshot. The pre-fix
+        snapshot is never used as the target.
+        """
         pos_p = Path(position_buf)
         ib_p = Path(index_buf)
         if not pos_p.exists():
             raise FileNotFoundError(f"position_buf not found: {position_buf}")
         if not ib_p.exists():
             raise FileNotFoundError(f"index_buf not found: {index_buf}")
+        # Fail fast on a bad intent before rendering anything.
+        if fix_intent is not None:
+            resolve_fix_intent(fix_intent, has_reference=False, has_baseline=False)
 
         preview_id = f"prev_{uuid.uuid4().hex[:10]}"
         base_out = ctx.state_root / "sessions" / ctx.evidence.session_id / "previews" / preview_id
 
-        # Auto-resolve reference buffers from tx snapshot_dir if tx_id is provided without explicit refs
         ref_pos_p = Path(reference_position_buf) if reference_position_buf else None
         ref_ib_p = Path(reference_index_buf) if reference_index_buf else None
-        if tx_id and ref_pos_p is None:
+        if ref_pos_p is not None and not ref_pos_p.exists():
+            raise FileNotFoundError(f"reference_position_buf not found: {reference_position_buf}")
+        if ref_pos_p is not None and not (ref_ib_p and ref_ib_p.exists()):
+            ref_ib_p = ib_p
+
+        base_pos_p = Path(baseline_position_buf) if baseline_position_buf else None
+        base_ib_p = Path(baseline_index_buf) if baseline_index_buf else None
+        baseline_source = "explicit" if base_pos_p is not None else None
+        if base_pos_p is not None and not base_pos_p.exists():
+            raise FileNotFoundError(f"baseline_position_buf not found: {baseline_position_buf}")
+
+        # Auto-resolve the PRE-FIX baseline (not the target!) from the tx snapshot.
+        if tx_id and base_pos_p is None:
             tx_entry = _find_tx_entry(ctx.state_root, tx_id)
-            if tx_entry and tx_entry.get("snapshot_dir"):
+            if tx_entry and tx_entry.get("snapshot_dir") and tx_entry.get("mod_root"):
                 snap_root = Path(tx_entry["snapshot_dir"])
                 mod_root_p = Path(tx_entry["mod_root"]).resolve()
                 try:
                     rel_pos = pos_p.resolve().relative_to(mod_root_p)
                     cand_snap = snap_root / rel_pos
-                    if cand_snap.exists():
-                        ref_pos_p = cand_snap
+                    # Files the tx did not touch have no snapshot: their pre-fix bytes equal the current ones.
+                    base_pos_p = cand_snap if cand_snap.exists() else pos_p
+                    baseline_source = "tx_snapshot" if cand_snap.exists() else "tx_untouched"
                 except ValueError:
                     pass
-                if ref_ib_p is None:
+                if base_pos_p is not None and base_ib_p is None:
                     try:
                         rel_ib = ib_p.resolve().relative_to(mod_root_p)
                         cand_ib = snap_root / rel_ib
-                        ref_ib_p = cand_ib if cand_ib.exists() else ib_p
+                        if cand_ib.exists():
+                            base_ib_p = cand_ib
+                            if baseline_source == "tx_untouched":
+                                baseline_source = "tx_snapshot"
                     except ValueError:
-                        ref_ib_p = ib_p
+                        pass
+        if base_pos_p is not None and not (base_ib_p and base_ib_p.exists()):
+            base_ib_p = ib_p
 
-        if ref_pos_p is not None and ref_pos_p.exists():
-            eff_ref_ib = ref_ib_p if (ref_ib_p and ref_ib_p.exists()) else ib_p
-            ref_render = render_mesh_multiview(
-                ref_pos_p,
-                eff_ref_ib,
-                base_out / "reference",
+        if ref_pos_p is None and base_pos_p is None:
+            single = render_mesh_multiview(
+                pos_p,
+                ib_p,
+                base_out / "single",
                 pos_stride=pos_stride,
                 ib_stride=ib_stride,
                 width=width,
                 height=height,
             )
-            shared_cam = {
+            outcome = OUTCOME_FAIL if not single["geometry_healthy"] else OUTCOME_INCONCLUSIVE
+            return {
+                "preview_id": preview_id,
+                "mode": "single_preview",
+                "fix_intent": fix_intent,
+                "render_outcome": outcome,
+                "status": (
+                    "candidate_geometry_unhealthy"
+                    if outcome == OUTCOME_FAIL
+                    else "awaiting_reference_or_baseline"
+                ),
+                "render_verified": False,
+                **single,
+            }
+
+        render_kwargs: dict[str, Any] = {
+            "pos_stride": pos_stride,
+            "ib_stride": ib_stride,
+            "width": width,
+            "height": height,
+        }
+        ref_render: dict[str, Any] | None = None
+        if ref_pos_p is not None:
+            ref_render = render_mesh_multiview(
+                ref_pos_p, ref_ib_p or ib_p, base_out / "reference", **render_kwargs
+            )
+            shared_cam: dict[str, Any] | None = {
                 "center": tuple(ref_render["camera_bounds"]["center"]),
                 "scale": ref_render["camera_bounds"]["scale"],
             }
-            cand_render = render_mesh_multiview(
-                pos_p,
-                ib_p,
-                base_out / "candidate",
-                pos_stride=pos_stride,
-                ib_stride=ib_stride,
-                width=width,
-                height=height,
-                camera_bounds=shared_cam,
-            )
-            ref_imgs = [ref_render["rendered_views"][v]["image_path"] for v in VIEW_NAMES]
-            cand_imgs = [cand_render["rendered_views"][v]["image_path"] for v in VIEW_NAMES]
-            visual_diff = verify_visual_offline(
-                tx_id=tx_id or preview_id,
-                reference_images=ref_imgs,
-                candidate_images=cand_imgs,
-                max_mean_error=max_mean_error,
-                max_peak_error=max_peak_error,
-                prefer_flip_cli=prefer_flip_cli,
-                renderer_hint="modfix_builtin_software_multiview",
-                vlm_defect_notes=vlm_defect_notes,
-            )
-            render_verified = bool(
-                visual_diff.get("render_verified") and cand_render.get("geometry_healthy")
-            )
-            return {
-                "preview_id": preview_id,
-                "mode": "before_after_diff",
-                "render_verified": render_verified,
-                "geometry_healthy": cand_render["geometry_healthy"],
-                "reference_render": ref_render,
-                "candidate_render": cand_render,
-                "visual_diff": visual_diff,
+        else:
+            # Frame on the candidate so a broken baseline can't shrink the fixed mesh.
+            shared_cam = None
+
+        cand_render = render_mesh_multiview(
+            pos_p, ib_p, base_out / "candidate", camera_bounds=shared_cam, **render_kwargs
+        )
+        if shared_cam is None:
+            shared_cam = {
+                "center": tuple(cand_render["camera_bounds"]["center"]),
+                "scale": cand_render["camera_bounds"]["scale"],
             }
 
-        single = render_mesh_multiview(
-            pos_p,
-            ib_p,
-            base_out / "single",
-            pos_stride=pos_stride,
-            ib_stride=ib_stride,
-            width=width,
-            height=height,
+        base_render: dict[str, Any] | None = None
+        baseline_identical = False
+        if base_pos_p is not None:
+            baseline_identical = _same_bytes(base_pos_p, pos_p) and _same_bytes(
+                base_ib_p or ib_p, ib_p
+            )
+            base_render = render_mesh_multiview(
+                base_pos_p,
+                base_ib_p or ib_p,
+                base_out / "baseline",
+                camera_bounds=shared_cam,
+                **render_kwargs,
+            )
+
+        def _imgs(render: dict[str, Any] | None) -> list[str] | None:
+            if render is None:
+                return None
+            return [render["rendered_views"][v]["image_path"] for v in VIEW_NAMES]
+
+        visual_diff = verify_visual_offline(
+            tx_id=tx_id or preview_id,
+            reference_images=_imgs(ref_render),
+            baseline_images=_imgs(base_render),
+            candidate_images=_imgs(cand_render),
+            max_mean_error=max_mean_error,
+            max_peak_error=max_peak_error,
+            prefer_flip_cli=prefer_flip_cli,
+            renderer_hint="modfix_builtin_software_multiview",
+            vlm_defect_notes=vlm_defect_notes,
+            fix_intent=fix_intent,
+            min_change_mean_error=min_change_mean_error,
+            min_change_peak_error=min_change_peak_error,
         )
+
+        outcome = visual_diff["render_outcome"]
+        status = visual_diff["status"]
+        reason = visual_diff.get("reason", "")
+        judged_intent = visual_diff.get("fix_intent")
+        # The geometry-only preview cannot see INI/texture changes. If the judgment leaned on a baseline
+        # whose buffers are byte-identical to the candidate, nothing this renderer can observe changed.
+        relies_on_baseline = ref_render is None
+        if baseline_identical and relies_on_baseline and judged_intent is not None:
+            outcome = OUTCOME_INCONCLUSIVE
+            status = "baseline_identical_to_candidate"
+            reason = (
+                "The pre-fix baseline buffers are byte-identical to the candidate (this tx did not "
+                "touch them), so the geometry preview cannot observe this fix."
+            )
+        if not cand_render["geometry_healthy"]:
+            outcome = OUTCOME_FAIL
+            status = "candidate_geometry_unhealthy"
+            reason = "Candidate mesh has NaN vertices, out-of-range indices or no valid triangles."
+
         return {
             "preview_id": preview_id,
-            "mode": "single_preview",
-            "render_verified": False,
-            **single,
+            "mode": "before_after_diff",
+            "fix_intent": judged_intent,
+            "fix_intent_source": visual_diff.get("fix_intent_source"),
+            "render_outcome": outcome,
+            "status": status,
+            "reason": reason,
+            "render_verified": outcome == OUTCOME_PASS,
+            "observed_scope": "geometry_only",
+            "geometry_healthy": cand_render["geometry_healthy"],
+            "baseline_source": baseline_source,
+            "reference_render": ref_render,
+            "baseline_render": base_render,
+            "candidate_render": cand_render,
+            "visual_diff": visual_diff,
         }
 
     def mod_build_visual_viewer(
@@ -1097,7 +1222,7 @@ def register(ctx: ModfixContext) -> None:
         ToolSpec(
             name="verify_visual_offline",
             family=ToolFamily.VERIFY_EXT,
-            description="[P2] Offline multi-view perceptual regression diff (NVlabs/flip CLI or built-in Rec.709 perceptual diff) + VLM defect audit; sets render_verified=true only when visual checks pass.",
+            description="[P2] Intent-aware offline multi-view perceptual diff (NVlabs/flip CLI or built-in Rec.709). reference_images = known-good target, baseline_images = pre-fix renders; fix_intent (restore_to_reference | expected_change | no_visual_change) decides render_outcome pass/fail/inconclusive. render_verified=true only on pass.",
             input_schema={
                 "type": "object",
                 "required": ["tx_id"],
@@ -1111,6 +1236,13 @@ def register(ctx: ModfixContext) -> None:
                     "flip_exe": {"type": "string"},
                     "renderer_hint": {"type": "string", "default": "offline_multiview"},
                     "vlm_defect_notes": {"type": "array", "items": {"type": "string"}},
+                    "fix_intent": {
+                        "type": "string",
+                        "enum": ["restore_to_reference", "expected_change", "no_visual_change"],
+                    },
+                    "baseline_images": {"type": "array", "items": {"type": "string"}},
+                    "min_change_mean_error": {"type": "number", "default": 0.005},
+                    "min_change_peak_error": {"type": "number", "default": 0.10},
                 },
             },
             destructive=False,
@@ -1149,7 +1281,7 @@ def register(ctx: ModfixContext) -> None:
         ToolSpec(
             name="verify_render_preview",
             family=ToolFamily.VERIFY_EXT,
-            description="[P2] Headless zero-GPU software 3D multi-view renderer (Position.buf + .ib -> 4-view PNGs) wired into verify_visual_offline for end-to-end render_verified checks.",
+            description="[P2] Headless zero-GPU software 3D multi-view renderer (Position.buf + .ib -> 4-view PNGs) with an intent-aware verdict. tx_id auto-resolves the PRE-FIX baseline from the tx snapshot (never the target); reference_* buffers are a known-good target. Set fix_intent so an appearance-changing fix is not judged against the broken pre-fix look. Geometry only.",
             input_schema={
                 "type": "object",
                 "required": ["position_buf", "index_buf"],
@@ -1167,6 +1299,14 @@ def register(ctx: ModfixContext) -> None:
                     "max_peak_error": {"type": "number", "default": 0.25},
                     "prefer_flip_cli": {"type": "boolean", "default": False},
                     "vlm_defect_notes": {"type": "array", "items": {"type": "string"}},
+                    "fix_intent": {
+                        "type": "string",
+                        "enum": ["restore_to_reference", "expected_change", "no_visual_change"],
+                    },
+                    "baseline_position_buf": {"type": "string"},
+                    "baseline_index_buf": {"type": "string"},
+                    "min_change_mean_error": {"type": "number", "default": 0.005},
+                    "min_change_peak_error": {"type": "number", "default": 0.10},
                 },
             },
             destructive=False,
