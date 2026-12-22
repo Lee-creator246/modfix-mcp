@@ -51,15 +51,15 @@
 ### F7: `verify_ext` (Default ON)
 - [x] `verify_static_gate` (`tools/f7_verify.py`) — CST roundtrip, `if/endif` balance, post-patch lint, `after_sha256`, DDS check, idempotent `NO_OP` recheck; always keeps `render_verified = false`.
 - [x] `asset_extract_reference` (`tools/f7_verify.py`) — Read-only reference mip/buffer hash extraction (`local_folder` / `UnityPy` / `AnimeStudio CLI` / `CUE4Parse`).
-- [x] `verify_visual_offline` (`tools/f7_verify.py`) — Multi-view perceptual diff (`NVlabs/flip` CLI + built-in Rec.709 diff + VLM notes); certifies `render_verified = true` when checks pass.
-- [x] `verify_render_preview` (`tools/f7_verify.py` + `render_preview.py`) — Zero-GPU software 4-view 3D mesh rasterizer (`Position.buf` + `.ib` → PNGs) wired directly into `verify_visual_offline` for end-to-end `render_verified` validation.
+- [x] `verify_visual_offline` (`tools/f7_verify.py` + `render_judgment.py`) — Multi-view perceptual diff (`NVlabs/flip` CLI + built-in Rec.709 diff + VLM notes) with an intent-aware verdict (`fix_intent`: `restore_to_reference` / `expected_change` / `no_visual_change` → `render_outcome` pass/fail/inconclusive); certifies `render_verified = true` only on pass.
+- [x] `verify_render_preview` (`tools/f7_verify.py` + `render_preview.py`) — Zero-GPU software 4-view 3D mesh rasterizer (`Position.buf` + `.ib` → PNGs) wired into `verify_visual_offline`; the tx snapshot is used as the pre-fix baseline (never the target), see `docs/mcp-contracts.md` §4.1.
 - [x] `mod_build_visual_viewer` (`tools/f7_verify.py` + `scene_viewer.py`) — Multi-part 3D Mod scene assembler + BC7/DXT DDS decoder + zero-CDN WebGL2 interactive 3D inspector & Before/After comparison HTML generator (split slider + synced dual-viewport + defect X-ray + normal/wireframe/vertex-color modes).
 - [x] `engine_patch_adapter` (`tools/f7_verify.py`) — Read-only inspection & dry-run planner for UE IoStore, RE Engine `.mdf2`, Creation Engine (`.esp`/`.esm`/`.esl`/`.ba2`).
 
 ---
 
 ## 2. Core Module & CLI Map
-- **Python (`python/modfix_mcp/`)**: `contracts.py`, `server.py`, `evidence.py`, `registry.py`, `native_bridge.py`, `cst_engine.py`, `keybind_engine.py`, `dds_inspect.py`, `binary_inspect.py`, `shader_inspect.py`, `blender_templates.py`, `orchestrator.py`, `catalog_store.py`, `external_tools.py`, `render_preview.py`, `scene_viewer.py`, `cli.py`, `tools/f0_env.py`..`f7_verify.py`.
+- **Python (`python/modfix_mcp/`)**: `contracts.py`, `server.py`, `evidence.py`, `registry.py`, `native_bridge.py`, `cst_engine.py`, `keybind_engine.py`, `dds_inspect.py`, `binary_inspect.py`, `shader_inspect.py`, `blender_templates.py`, `orchestrator.py`, `catalog_store.py`, `external_tools.py`, `render_preview.py`, `render_judgment.py`, `scene_viewer.py`, `cli.py`, `tools/f0_env.py`..`f7_verify.py`.
 - **CLI Commands (`modfix-mcp`)**: `doctor`, `tools-check`, `serve`, `diagnose`, `repair [--apply --confirm]`, `batch`, `rollback`, `harvest [--fast]`, `keybinds [--auto-adapt --apply]`, `optimize [--clamp-ib --apply]`, `render-preview`, `viewer [--after-root --output]`.
 - **Rust (`crates/`)**: `modfix-core`, `modfix-cst`, `modfix-binary`, `modfix-dds`, `modfix-tx` (full atomic apply + `rollback_patch_atomic` + revert-on-error), `modfix-py` (`pyo3 0.27.2`).
 - **Declarative Rules (`rules/`)**: `games/{gimi,srmi,zzmi,wwmi,efmi}.json`, `catalogs/{gimi,srmi,zzmi,wwmi,efmi}.json`, `keybinds/default_reserved.json`, `managers/known_markers.json`.

@@ -82,3 +82,31 @@ If serialized `data` exceeds `budget_bytes` (default `16384`):
   "checks": []
 }
 ```
+
+### 4.1 Intent-aware render verdict (`verify_visual_offline` / `verify_render_preview`)
+
+A render diff only has meaning relative to what the fix was meant to do. Callers pass `fix_intent`:
+
+| `fix_intent` | Compared against | `pass` | `fail` | `inconclusive` |
+|---|---|---|---|---|
+| `restore_to_reference` | known-good **target** (`reference_*`) | every view matches the target | any view differs from the target | no target given (`target_reference_missing`) |
+| `expected_change` | pre-fix **baseline** (`baseline_*`), plus target if given | with a target: every view matches it | no view changed from baseline (`expected_change_not_observed`), or differs from the target | changed, but no target to confirm it (`change_detected_unconfirmed`) |
+| `no_visual_change` | baseline (or reference if no baseline) | every view unchanged | any view changed (`unexpected_visual_change`) | nothing to compare against |
+
+Rules:
+
+- The tx snapshot (pre-fix state) is only ever a **baseline**, never the target. `verify_render_preview(tx_id=...)` resolves it into `baseline_*`.
+- If `fix_intent` is omitted, it is inferred as `restore_to_reference` only when a target is given and no baseline; a baseline alone yields `inconclusive` / `fix_intent_required`.
+- Missing files, decode errors and dimension mismatches give `inconclusive` / `comparison_error`; blocking VLM defect notes give `fail` / `vlm_defects_reported`; unhealthy candidate geometry gives `fail` / `candidate_geometry_unhealthy`.
+- `verify_render_preview` only sees geometry (`observed_scope: "geometry_only"`). When the baseline buffers are byte-identical to the candidate (the tx did not touch them, e.g. an INI-only fix) and no target is given, the result is `inconclusive` / `baseline_identical_to_candidate`.
+- `render_verified = true` only when `render_outcome == "pass"`.
+
+```json
+{
+  "render_outcome": "inconclusive",
+  "status": "change_detected_unconfirmed",
+  "fix_intent": "expected_change",
+  "fix_intent_source": "explicit",
+  "render_verified": false
+}
+```
