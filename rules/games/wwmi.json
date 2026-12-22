@@ -1,0 +1,21 @@
+{
+  "game_id": "wwmi",
+  "display_name": "Wuthering Waves (WWMI / XXMI)",
+  "preflight_gates": [
+    "check_linux_proton_d3dcompiler_flatten_issue_325",
+    "check_xxmi_delay_ge_500ms",
+    "zero_duplicate_rabbitfx"
+  ],
+  "architecture_constraints": {
+    "merged_skeleton_dual_entity_hard_limit": true,
+    "supports_8vg_blend_remap": true,
+    "max_bone_palette_no_truncation": 256,
+    "blender_disallowed_versions": ["4.2"]
+  },
+  "preferred_texture_api": "XXMI [Filter] dHash or RabbitFX StableTextures",
+  "non_idempotent_blacklist": [
+    "Wuwa_Mod_Fixer without prior rollback if previously modified by other fixers",
+    "WuWa_MOD_WojuFixer (AGPL-3.0 — external only, never statically bundled)"
+  ],
+  "sample_hash_migrations": {}
+}

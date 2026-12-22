@@ -1,0 +1,32 @@
+{
+  "game_id": "gimi",
+  "display_name": "Genshin Impact (GIMI / XXMI)",
+  "preflight_gates": [
+    "dynamic_character_resolution_must_be_off",
+    "zero_duplicate_orfix_in_mods_dir",
+    "zero_stale_dll_in_game_dir"
+  ],
+  "vertex_color_outline_channel": "A",
+  "vertex_color_outline_range": [80, 130],
+  "texcoord_valid_strides": [12, 20, 28],
+  "position_stride": 40,
+  "texture_color_space_contract": {
+    "diffuse": "BC7_UNORM_SRGB",
+    "lightmap": "BC7_UNORM",
+    "normalmap": "BC7_UNORM"
+  },
+  "slot_rules": {
+    "with_normal": ["ps-t0=NormalMap", "ps-t1=Diffuse", "ps-t2=LightMap", "run=ORFix"],
+    "without_normal": ["ps-t0=Diffuse", "ps-t1=LightMap", "run=NNFix"],
+    "face_override_syntax": "this = Resource...FaceHeadDiffuse",
+    "ban_orfix_on_face": true,
+    "texfx_after_orfix": true
+  },
+  "non_idempotent_blacklist": [
+    "genshin_swap_global_cn",
+    "genshin_merge_mods.py -c",
+    "Gi-FaceFix",
+    "ORFIX_for_Complex_Mods (root Mods folder)"
+  ],
+  "sample_hash_migrations": {}
+}

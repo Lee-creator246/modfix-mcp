@@ -1,0 +1,25 @@
+{
+  "game_id": "zzmi",
+  "display_name": "Zenless Zone Zero (ZZMI / XXMI)",
+  "preflight_gates": [
+    "force_dx11_when_using_official_xxmi",
+    "check_vram_under_6gb_1k_texture_mismatch",
+    "zero_duplicate_slotfix_or_rabbitfx"
+  ],
+  "vertex_color_outline_channel": "R",
+  "preferred_texture_api": "CommandList\\ZZMI\\SetTextures",
+  "require_ref_keyword_on_slotfix": true,
+  "empty_glowmap_fallback": "Resource\\ZZMI\\GlowMap = ref Resource\\ZZMI\\EmptyGlowMap",
+  "texture_color_space_contract": {
+    "diffuse": "BC7_UNORM_SRGB",
+    "normalmap": "BC7_UNORM",
+    "lightmap": "BC7_UNORM",
+    "materialmap": "BC7_UNORM"
+  },
+  "non_idempotent_blacklist": [
+    "Jane.remapper.py (double run corrupts Blend.buf)",
+    "Dialyn.remapper.py (double run corrupts Blend.buf)",
+    "Legacy ZZZ tool 19291 (conflicts with SlotFix; remove ps-t7)"
+  ],
+  "sample_hash_migrations": {}
+}

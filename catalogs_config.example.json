@@ -1,0 +1,12 @@
+{
+  "catalogs_dirs": [
+    "../modfix-catalogs"
+  ],
+  "games": {
+    "efmi": [],
+    "gimi": [],
+    "srmi": [],
+    "wwmi": [],
+    "zzmi": []
+  }
+}

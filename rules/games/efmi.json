@@ -1,0 +1,36 @@
+{
+  "game_id": "efmi",
+  "display_name": "Arknights: Endfield (EFMI / XXMI)",
+  "preflight_gates": [
+    "detect_gpu_vendor_for_merged_skeleton_rules",
+    "zero_duplicate_efmittl_or_rabbitfx",
+    "check_vulkan_hdr_bridge_conflicts"
+  ],
+  "gpu_vendor_rules": {
+    "intel": {
+      "section": "ResourceMergedSkeletonDataRW",
+      "required_type": "RWStructuredBuffer",
+      "required_stride": 16,
+      "since_template": "EFMI ALPHA-13 INI"
+    },
+    "nvidia": {
+      "section": "ResourceConfigWithBones",
+      "preferred_type": "RWBuffer"
+    }
+  },
+  "binary_contracts": {
+    "coordinate_system": "unity_left_handed_x_mirror_for_blender",
+    "shapekey_batch_configs_bytes": 560,
+    "shapekey_ids_stride": 4,
+    "shapekey_offsets_stride": 6,
+    "non_merged_crossib_vb2_strides": [12, 4],
+    "merged_skeleton_global_slot_no_double_offset": true,
+    "efmittl_forbid_nonzero_base_vertex_location": true
+  },
+  "preferred_texture_api": "XXMI DLL v1.3.2+ [Filter] dHash (EFMI ALPHA-14+)",
+  "non_idempotent_blacklist": [
+    "EFMI 1.3 Black Mod Fix (obsolete; may stall shader load)",
+    "Endfield-Mod-Repair CLI (non-standard exit code 4 may still partially mutate disk — always verify SHA-256)"
+  ],
+  "sample_hash_migrations": {}
+}

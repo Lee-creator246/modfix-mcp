@@ -1,0 +1,41 @@
+# Rust
+/target/
+**/target/
+**/*.rs.bk
+*.pdb
+
+# Python / uv
+__pycache__/
+*.py[cod]
+*$py.class
+.venv/
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/
+*.egg-info/
+dist/
+build/
+*.pyd
+*.so
+
+# Runtime session artifacts & staging
+.modfix/
+skipped-mods.json
+*.bak
+*.bak_panel
+
+# Local / external tool & repair database configs (keep personal paths & harvested catalogs out of git)
+catalogs_config.json
+tools_config.json
+/.tools/
+/catalogs/
+rules/catalogs/*_local.json
+rules/catalogs/*.local.json
+rules/catalogs/*_verified_baseline.json
+rules/catalogs/*_sanitized.json
+
+# OS / IDE
+.DS_Store
+Thumbs.db
+.vscode/
+.idea/

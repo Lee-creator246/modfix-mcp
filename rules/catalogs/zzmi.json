@@ -1,0 +1,8 @@
+{
+  "schema_version": "1.0",
+  "game_id": "zzmi",
+  "description": "Declarative ZZMI verified baseline & hash migrations (populate via catalog_harvest_verified or community JSON).",
+  "verified_hashes": {},
+  "migrations": {},
+  "hash_chains": []
+}

@@ -1,0 +1,27 @@
+{
+  "game_id": "srmi",
+  "display_name": "Honkai: Star Rail (SRMI / XXMI)",
+  "preflight_gates": [
+    "zero_duplicate_rabbitfx_in_mods_dir",
+    "zero_stale_dll_in_game_dir"
+  ],
+  "pipeline_3_2_contract": {
+    "comment_out_position_override": true,
+    "structured_buffer_types": ["PositionCS", "BlendCS"],
+    "position_stride": 40,
+    "uav_byte_stride": 4,
+    "required_draw_types": [1, 8],
+    "move_active_flag_to_blend_or_ib": true
+  },
+  "outline_quirks": {
+    "lightmap_corner_alpha_check": true,
+    "require_human_confirm_corner_edit": true
+  },
+  "preferred_texture_api": "CommandList\\RabbitFX\\SetTextures",
+  "non_idempotent_blacklist": [
+    "hsr_convert_c (root Mods folder — only target multi-instance characters)",
+    "universal_mod_fixer.py (breaks toggles)",
+    "Petrascyll hsr_fix.py (blocking input() + CC BY-NC-ND 4.0)"
+  ],
+  "sample_hash_migrations": {}
+}

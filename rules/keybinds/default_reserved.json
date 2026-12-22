@@ -1,0 +1,77 @@
+{
+  "schema_version": "1.0",
+  "description": "Default cross-game & per-game reserved global hotkeys for XXMI/NRMM/ReShade/common utility mods. Users may override or extend via custom profile JSON.",
+  "common": {
+    "ALT+W": "NRMM real-time outfit switcher",
+    "CTRL+SHIFT+L": "XXMI global anti-mispress key lock",
+    "CTRL+0": "Hide HUD / Photo Mode",
+    "CTRL+5": "Hide / Show UID",
+    "CTRL+F9": "NoOutlines / OutlineZero toggle",
+    "VK_OEM_5": "RabbitFX anti-dither & glow toggle (\\)",
+    "HOME": "ReShade overlay menu",
+    "END": "ReShade toggle effects",
+    "PRIOR": "ReShade previous preset (PageUp)",
+    "NEXT": "ReShade next preset (PageDown)",
+    "F10": "XXMI / 3DMigoto reload",
+    "F11": "XXMI / 3DMigoto hide mods or hunting toggle"
+  },
+  "games": {
+    "efmi": {
+      "CTRL+VK_OEM_5": "EFMI TTL NoFade toggle (Ctrl+\\)",
+      "CTRL+X": "LootBeacons key lock",
+      "CTRL+VK_OEM_COMMA": "DynamicLogin unlock (Ctrl+,)",
+      "CTRL+Z": "Advanced HUD/UID lock",
+      "DELETE": "UI Reskin toggle",
+      "INSERT": "Dark UI toggle"
+    },
+    "zzmi": {
+      "CTRL+7": "Custom Loading Screen cycle",
+      "CTRL+VK_OEM_COMMA": "Animated Cursor cycle (Ctrl+,)",
+      "CTRL+F8": "Monochrome Pulls HUD toggle",
+      "CTRL+F5": "Agent Viewer toggle",
+      "CTRL+E": "Agent Viewer camera control",
+      "CTRL+SPACE": "Mindscape Icons toggle"
+    },
+    "srmi": {
+      "ALT+H": "CharacterFramework pose menu"
+    },
+    "gimi": {},
+    "wwmi": {}
+  },
+  "safe_replacement_pool": [
+    "ALT+6",
+    "ALT+7",
+    "ALT+8",
+    "ALT+9",
+    "ALT+0",
+    "ALT+VK_OEM_4",
+    "ALT+VK_OEM_6",
+    "ALT+VK_OEM_1",
+    "ALT+VK_OEM_7",
+    "ALT+VK_OEM_MINUS",
+    "ALT+VK_OEM_PLUS",
+    "CTRL+ALT+6",
+    "CTRL+ALT+7",
+    "CTRL+ALT+8",
+    "CTRL+ALT+9",
+    "CTRL+ALT+0",
+    "CTRL+ALT+VK_OEM_4",
+    "CTRL+ALT+VK_OEM_6",
+    "CTRL+ALT+VK_OEM_1",
+    "CTRL+ALT+VK_OEM_7",
+    "ALT+VK_NUMPAD1",
+    "ALT+VK_NUMPAD2",
+    "ALT+VK_NUMPAD3",
+    "ALT+VK_NUMPAD4",
+    "ALT+VK_NUMPAD5",
+    "ALT+VK_NUMPAD6",
+    "ALT+VK_NUMPAD7",
+    "ALT+VK_NUMPAD8",
+    "ALT+VK_NUMPAD9",
+    "CTRL+SHIFT+6",
+    "CTRL+SHIFT+7",
+    "CTRL+SHIFT+8",
+    "CTRL+SHIFT+9",
+    "CTRL+SHIFT+0"
+  ]
+}

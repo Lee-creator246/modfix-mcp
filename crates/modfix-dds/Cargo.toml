@@ -1,0 +1,10 @@
+[package]
+name = "modfix-dds"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+modfix-core = { path = "../modfix-core" }
+crc32c.workspace = true
+serde.workspace = true

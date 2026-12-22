@@ -1,0 +1,84 @@
+# Formal MCP Contracts (`modfix-mcp` v0.1)
+
+Every tool exposed by `modfix-mcp` returns a canonical JSON envelope (`ToolEnvelope`) designed for deterministic AI reasoning and bounded context usage.
+
+## 1. Canonical Tool Envelope
+
+```json
+{
+  "ok": true,
+  "tool": "ini_lint_static",
+  "family": "ini",
+  "destructive": false,
+  "coverage": {
+    "status": "complete",
+    "unknowns": []
+  },
+  "evidence": {
+    "evidence_id": "ev_20261220_0001",
+    "sha256": "...",
+    "byte_size": 48210,
+    "stored_path": ".modfix/sessions/<sid>/evidence/ev_20261220_0001.json"
+  },
+  "data": {},
+  "truncated": false,
+  "budget_bytes": 16384,
+  "error": null
+}
+```
+
+### Budget Overflow Contract
+If serialized `data` exceeds `budget_bytes` (default `16384`):
+- Full structured payload is written to `.modfix/sessions/<sid>/evidence/<evidence_id>.json`.
+- Inline `data` is replaced with `{ "resource_constraint": "response_budget_exceeded", "summary": ..., "hint": "Call evidence_query(evidence_id, fields=[...], offset=0, limit=50)" }`.
+- `truncated` is set to `true`.
+
+## 2. PatchPlan Contract (Pure Dry-Run Output of F5)
+
+```json
+{
+  "plan_id": "plan_01J...",
+  "mod_root": "D:/Games/.../Mods/CharacterA",
+  "game_id": "efmi",
+  "status": "ready",
+  "idempotency_key": "efmi_intel_rwstructuredbuffer_v1:<mod_sha256>",
+  "precondition_hashes": {
+    "mod.ini": "sha256:..."
+  },
+  "operations": [
+    {
+      "op": "replace_bytes_or_cst",
+      "rel_path": "mod.ini",
+      "description": "Upgrade ResourceMergedSkeletonDataRW to RWStructuredBuffer stride=16 for Intel GPU compatibility (EFMI ALPHA-13)",
+      "idempotent": true
+    }
+  ],
+  "unified_diff": "--- a/mod.ini\n+++ b/mod.ini\n...",
+  "blast_radius": "single_mod_ini",
+  "requires_human_confirm": false,
+  "unknowns": []
+}
+```
+
+## 3. Transaction Receipt Contract (F6 `tx_apply_patch`)
+
+- Rejects with `rejected_path_traversal` if any operation `rel_path` or `rename_to` escapes `mod_root`.
+- Rejects with `rejected_protected_manager_metadata` if any operation targets whitelisted host manager metadata (`.JASM_*`, `nhd.json`, `_emm_notes.json`, `EFMI-MCP`, `manager_group.ini`) unless `allow_manager_metadata == true`.
+- Rejects with `rejected_blob_integrity_mismatch` if a binary `staged_blob_path` is missing or fails `staged_blob_sha256` verification.
+- Rejects with `rejected_precondition` if any file's current SHA-256 differs from `precondition_hashes`.
+- Rejects with `rejected_already_applied` if `idempotency_key` already exists in the session/mod ledger (unless explicitly overridden).
+- Rejects with `rejected_human_confirm_required` if `requires_human_confirm == true` and `human_confirmed == false`.
+- Always creates a content-addressed backup snapshot under `.modfix/snapshots/<tx_id>/` BEFORE applying staged text, staged binary blobs, or non-destructive `DISABLED_*` renames atomically (with automatic revert on partial failure).
+
+## 4. Verification Result Contract (F7 `verify_static_gate` / `verify_visual_offline`)
+
+```json
+{
+  "tx_id": "tx_01J...",
+  "static_verified": true,
+  "render_verified": false,
+  "cst_roundtrip_clean": true,
+  "idempotency_recheck_noop": true,
+  "checks": []
+}
+```

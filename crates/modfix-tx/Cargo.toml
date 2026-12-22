@@ -1,0 +1,9 @@
+[package]
+name = "modfix-tx"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+modfix-core = { path = "../modfix-core" }
+serde.workspace = true

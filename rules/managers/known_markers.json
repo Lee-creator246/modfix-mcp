@@ -1,0 +1,18 @@
+{
+  "description": "Host Mod Manager metadata & isolation markers that modfix-mcp MUST respect and never misclassify as broken mod files.",
+  "ignored_markers": [
+    ".JASM_",
+    "nhd.json",
+    "_emm_notes.json",
+    "EFMI-MCP",
+    ".bak_panel",
+    "nrmm_keypress.txt",
+    "manager_group.ini",
+    "skipped-mods.json"
+  ],
+  "intrusive_manager_tags": [
+    "_MANAGED_",
+    "$managed_slot_id"
+  ],
+  "disabled_prefix": "DISABLED"
+}

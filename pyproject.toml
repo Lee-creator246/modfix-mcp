@@ -1,0 +1,43 @@
+[build-system]
+requires = ["hatchling>=1.25"]
+build-backend = "hatchling.build"
+
+[project]
+name = "modfix-mcp"
+version = "0.1.0"
+description = "REA-style atomic Mod Repair MCP Server (Rust core + Python MCP orchestration)"
+readme = "README.md"
+license = { text = "MIT" }
+requires-python = ">=3.11"
+dependencies = [
+    "pydantic>=2.9,<3.0",
+    "mcp>=1.2,<2.0",
+]
+
+[project.urls]
+Homepage = "https://github.com/Lee-creator246/modfix-mcp"
+Repository = "https://github.com/Lee-creator246/modfix-mcp"
+Issues = "https://github.com/Lee-creator246/modfix-mcp/issues"
+
+[project.optional-dependencies]
+dev = [
+    "pytest>=8.3",
+    "ruff>=0.7",
+]
+native = [
+    "maturin>=1.7",
+]
+
+[project.scripts]
+modfix-mcp = "modfix_mcp.cli:main"
+
+[tool.hatch.build.targets.wheel]
+packages = ["python/modfix_mcp"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+pythonpath = ["python"]
+
+[tool.ruff]
+line-length = 100
+target-version = "py311"
