@@ -174,12 +174,29 @@ def _index_stride_from_format(fmt: str | None) -> int | None:
 
 
 def _guess_index_stride(raw: bytes) -> int:
-    if len(raw) % 4 == 0 and len(raw) >= 4:
-        vals = struct.unpack_from(f"<{len(raw) // 4}I", raw)
-        # 32-bit indices of a real mesh stay far below 2^24; packed u16 pairs usually do not.
-        if max(vals) < (1 << 24):
-            return 4
-    return 2
+    """Guess R16_UINT (2) vs R32_UINT (4) for an index buffer that has no format header.
+
+    Read as u16 values, an R32 buffer alternates low halves and high halves. Its high halves are
+    all zero for meshes below 65536 vertices and stay small (< 256) up to 16M vertices, while its
+    low halves then span the full u16 range. An R16 buffer of a small mesh (< 256 vertices) has
+    *both* halves below 256, which a plain ``max(u32) < 2^24`` test misreads as R32.
+    """
+    if len(raw) < 4 or len(raw) % 4 != 0:
+        return 2
+    vals16 = struct.unpack_from(f"<{len(raw) // 2}H", raw)
+    lows, highs = vals16[0::2], vals16[1::2]
+    if not any(highs):
+        # Every second u16 is zero: R32 indices below 65536 (an R16 mesh would need every
+        # odd-position index to be 0, which no real triangle list does).
+        return 4 if any(lows) else 2
+    if max(highs) >= 256:
+        # High halves >= 256 mean u32 values >= 2^24: packed u16 pairs, not real indices.
+        return 2
+    if max(lows) < 256:
+        # Both halves small: a small R16 mesh. An R32 mesh this would require indices of the
+        # form k * 65536 + (< 256), which no compact vertex buffer produces.
+        return 2
+    return 4
 
 
 def _max_index(raw: bytes, stride: int) -> int | None:

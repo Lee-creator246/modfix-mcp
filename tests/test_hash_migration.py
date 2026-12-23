@@ -13,6 +13,7 @@ from pathlib import Path
 import pytest
 from modfix_mcp.hash_migration import (
     CANDIDATES_KIND,
+    _guess_index_stride,
     build_resource_snapshot,
     collect_referenced_hashes,
     parse_dump_filename,
@@ -371,3 +372,27 @@ def test_collect_referenced_hashes_reads_even_length_gbk_ini(tmp_path: Path) -> 
     (tmp_path / "mod.ini").write_bytes(raw)
     refs = collect_referenced_hashes(tmp_path)
     assert refs == {"a0000001": ["TextureOverrideBody"]}
+
+
+def test_guess_index_stride_small_r16_buffer_is_not_read_as_r32() -> None:
+    # 200-vertex R16_UINT buffer: every u16 pair packs into a u32 below 2^24, which used to be
+    # misread as R32_UINT (index count halved, vertex range wrong).
+    idx = [(i * 7) % 200 for i in range(600)]
+    assert _guess_index_stride(struct.pack(f"<{len(idx)}H", *idx)) == 2
+    # Real R32 buffers still detected: small mesh (high halves all zero) and a >65536-vertex mesh.
+    assert _guess_index_stride(struct.pack("<6I", 0, 1, 2, 2, 1, 3)) == 4
+    big = [(i * 7919) % 70000 for i in range(600)]
+    assert _guess_index_stride(struct.pack(f"<{len(big)}I", *big)) == 4
+    # Odd number of u16 values can only be R16.
+    assert _guess_index_stride(struct.pack("<3H", 0, 1, 2)) == 2
+
+
+def test_snapshot_small_r16_ib_without_txt_header(tmp_path: Path) -> None:
+    idx = [(i * 7) % 200 for i in range(600)]
+    (tmp_path / f"000001-ib=a0000001-{_SHADERS}.buf").write_bytes(
+        struct.pack(f"<{len(idx)}H", *idx)
+    )
+    ib = build_resource_snapshot(tmp_path)["resources"]["a0000001"]["ib"]
+    assert ib["index_stride"] == 2
+    assert ib["index_count"] == 600
+    assert ib["vertex_range"] == 200
