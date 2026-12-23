@@ -27,9 +27,6 @@
 ### F3: `static_assets` (Default ON)
 - [x] `hash_lookup_catalog` (`tools/f3_static.py` + `catalog_store.py`) — Merges `rules/games/`, `rules/catalogs/`, and external community JSONs (`verified_current`, chained `outdated`, `cycle_error`, `unknown`).
 - [x] `catalog_harvest_verified` (`tools/f3_static.py` + `catalog_store.py`) — Read-only harvest of verified working Mod(s) or game reference folders into declarative JSON baseline catalogs (`verified_hashes`, strides, texture formats, `mip0` CRC32C).
-- [x] `catalog_snapshot_resources` (`tools/f3_static.py` + `hash_migration.py`) — Read-only FrameAnalysis dump fingerprint (IB parts/vertex range, VB stride/layout/geometry, DDS format/size/mips/CRC32C, draw context) into a reusable `resource_snapshot` JSON.
-- [x] `catalog_propose_migrations` (`tools/f3_static.py` + `hash_migration.py`) — Old→new hash candidates between two snapshots/dumps with confidence, tier, ambiguity, evidence, `unchanged` list, IB `part_map`, and optional mod `focus_report`.
-- [x] `catalog_promote_migrations` (`tools/f3_static.py` + `hash_migration.py`) — Promotes reviewed candidates (threshold + accept/reject) into a loader-compatible catalog with `migrations` + `migration_meta`.
 - [x] `buf_inspect_binary` (`tools/f3_static.py` + `binary_inspect.py`) — Stride alignment, position/blend/index/vertex-color checks, and EFMI 560 B ShapeKey validation.
 - [x] `tex_inspect_dds` (`tools/f3_static.py` + `dds_inspect.py`) — DX9/DX10 headers, Castagnoli CRC32C, `mip0/1/2` CRC32C, BC1 1-bit alpha, truncation, `>32MiB`, color-space contract (no `texture2ddecoder`).
 - [x] `shader_inspect_bytecode` (`tools/f3_static.py` + `shader_inspect.py`) — MIT DXBC (`RDEF`/`ISGN`/`OSGN`) + DXIL (SM6) / `PSV0` metadata parser + HLSL/ASM BOM (`error X3000`).
@@ -39,6 +36,9 @@
 - [x] `dump_match_geometry` (`tools/f4_dump.py`) — Rotation-invariant radial/inertia fingerprints + pure-Python Hungarian bipartite matching.
 - [x] `shader_diff_layout` (`tools/f4_dump.py`) — CB offset drift, resource slot swaps, and offline `ShaderRegex` dry-run match testing.
 - [x] `runtime_probe_bridge` (`tools/f4_dump.py`) — Read-only probe and license-boundary isolation for external tools (`projectbunny`/`rdc_cli`/`pixtool`/`wuwa_mod_cli`/`endfield_mod_repair`).
+- [x] `catalog_snapshot_resources` (`tools/f4_dump.py` + `hash_migration.py`) — Read-only FrameAnalysis dump fingerprint (IB parts/vertex range, VB stride/layout/geometry, DDS format/size/mips/CRC32C, draw context) into a reusable `resource_snapshot` JSON.
+- [x] `catalog_propose_migrations` (`tools/f4_dump.py` + `hash_migration.py`) — Old→new hash candidates between two snapshots/dumps with confidence, tier, ambiguity, evidence, `unchanged` list, IB `part_map`, and optional mod `focus_report`.
+- [x] `catalog_promote_migrations` (`tools/f4_dump.py` + `hash_migration.py`) — Promotes reviewed candidates (threshold + accept/reject) into a loader-compatible catalog with `migrations` + `migration_meta`.
 
 ### F5: `patch_plan` (Default ON — **pure dry-run, never mutates user Mod dirs**)
 - [x] `patch_plan_ini` (`tools/f5_patch.py`) — Zero-regex CST surgical patchers for all 5 games + hash migration + keybind VK/conflict adaptation (`normalize_keybinds_vk`, `remap_keybinds`) + optimization (`clean_analyse_options`, `prune_unused_missing_resources`, `link_shader_filter_index`, `fix_ib_drawindexed_clamp`) + non-destructive conflict disable.

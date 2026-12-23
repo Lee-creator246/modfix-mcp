@@ -46,6 +46,8 @@ After a game update most mods only need their `hash = …` lines remapped. Inste
 `migrations`, `modfix-mcp` can propose them from two FrameAnalysis dumps (one per game version).
 All three steps are read-only on the dump folders and write only into the session staging dir
 (`.modfix/sessions/<id>/catalogs/`). Implementation: `python/modfix_mcp/hash_migration.py`.
+The three MCP tools belong to the on-demand F4 (`dump`) family: call
+`mcp_scope_tools(enable_families=["dump"])` first.
 
 1. **Snapshot** — `catalog_snapshot_resources(dump_dir, game_id, game_version)` fingerprints every
    IB / VB / texture / SRV buffer named like `000123-ib=<hash>-vs=…-ps=….txt|.buf` or
