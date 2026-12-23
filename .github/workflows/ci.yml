@@ -59,8 +59,12 @@ jobs:
         run: uv run --no-sync python scripts/ci_doctor_check.py --expect-backend python_fallback
 
   rust:
-    name: Rust workspace
-    runs-on: ubuntu-latest
+    name: Rust workspace · ${{ matrix.os }}
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, windows-latest]
     env:
       RUSTFLAGS: -D warnings
     steps:
@@ -78,14 +82,22 @@ jobs:
         run: cargo check --workspace --all-targets --locked
 
       # modfix-py is a PyO3 cdylib built with `extension-module`; its test harness
-      # cannot link against libpython on Linux. It has no Rust tests and is covered
-      # by the `native` job below instead.
+      # cannot link against libpython. It has no Rust tests and is covered by the
+      # `native` job below instead.
       - name: cargo test
         run: cargo test --workspace --exclude modfix-py --locked
 
   native:
-    name: Native extension (Rust + Python parity)
-    runs-on: ubuntu-latest
+    name: Native extension (Rust + Python parity) · ${{ matrix.os }}
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, windows-latest]
+    defaults:
+      run:
+        # Same quoting on Linux and Windows (Git Bash ships on windows-latest).
+        shell: bash
     steps:
       - uses: actions/checkout@v4
 
