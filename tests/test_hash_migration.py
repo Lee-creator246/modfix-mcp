@@ -358,3 +358,16 @@ def test_mcp_tools_snapshot_propose_promote_roundtrip(tmp_path: Path) -> None:
     assert Path(promo["data"]["staged_catalog_path"]).name == "gimi_migrations_1.0_to_1.1.json"
     # Nothing was written into the dump folders.
     assert not any(p.suffix == ".json" for p in old.iterdir())
+
+
+def test_collect_referenced_hashes_reads_even_length_gbk_ini(tmp_path: Path) -> None:
+    # Without a BOM, Python's utf-16 codec decodes any even-length byte string without error,
+    # so a hand-rolled utf-8-sig/utf-16/gb18030 loop turned even-length GBK files into garbage.
+    text = "; 中文注释\n[TextureOverrideBody]\nhash = a0000001\n"
+    raw = text.encode("gbk")
+    if len(raw) % 2:
+        raw = ("; 中文注释 \n[TextureOverrideBody]\nhash = a0000001\n").encode("gbk")
+    assert len(raw) % 2 == 0
+    (tmp_path / "mod.ini").write_bytes(raw)
+    refs = collect_referenced_hashes(tmp_path)
+    assert refs == {"a0000001": ["TextureOverrideBody"]}

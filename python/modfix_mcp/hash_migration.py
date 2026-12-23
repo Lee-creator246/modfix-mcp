@@ -32,6 +32,7 @@ from typing import Any
 
 from .dds_inspect import crc32c
 from .native_bridge import inspect_dds_bytes, parse_ini_cst
+from .text_codec import UnsupportedTextEncodingError, decode_text_bytes
 
 SNAPSHOT_KIND = "resource_snapshot"
 CANDIDATES_KIND = "hash_migration_candidates"
@@ -893,14 +894,9 @@ def collect_referenced_hashes(mod_dir: str | Path) -> dict[str, list[str]]:
         ):
             continue
         raw = p.read_bytes()
-        text = None
-        for enc in ("utf-8-sig", "utf-16", "gb18030"):
-            try:
-                text = raw.decode(enc)
-                break
-            except UnicodeDecodeError:
-                continue
-        if text is None:
+        try:
+            text, _enc = decode_text_bytes(raw)
+        except UnsupportedTextEncodingError:
             text = raw.decode("utf-8", errors="replace")
         doc = parse_ini_cst(text)
         for item in doc.get("symbols", {}).get("hashes", []):
