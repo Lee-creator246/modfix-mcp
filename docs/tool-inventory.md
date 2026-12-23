@@ -63,7 +63,7 @@
 
 ## 2. Core Module & CLI Map
 - **Python (`python/modfix_mcp/`)**: `contracts.py`, `server.py`, `evidence.py`, `registry.py`, `native_bridge.py`, `cst_engine.py`, `keybind_engine.py`, `dds_inspect.py`, `binary_inspect.py`, `shader_inspect.py`, `blender_templates.py`, `orchestrator.py`, `catalog_store.py`, `external_tools.py`, `render_preview.py`, `render_judgment.py`, `scene_viewer.py`, `cli.py`, `tools/f0_env.py`..`f7_verify.py`.
-- **CLI Commands (`modfix-mcp`)**: `doctor`, `tools-check`, `serve`, `diagnose`, `repair [--apply --confirm]`, `batch`, `rollback`, `harvest [--fast]`, `keybinds [--auto-adapt --apply]`, `optimize [--clamp-ib --apply]`, `render-preview`, `viewer [--after-root --output]`.
+- **CLI Commands (`modfix-mcp`)**: `doctor`, `tools-check`, `serve`, `diagnose`, `repair [--apply --confirm]`, `batch`, `rollback`, `harvest [--fast]`, `keybinds [--auto-adapt --apply]`, `optimize [--clamp-ib --apply]`, `render-preview`, `viewer [--after-root --output]`, `migrate snapshot|propose|promote [--output]`.
 - **Rust (`crates/`)**: `modfix-core`, `modfix-cst`, `modfix-binary`, `modfix-dds`, `modfix-tx` (full atomic apply + `rollback_patch_atomic` + revert-on-error), `modfix-py` (`pyo3 0.27.2`).
 - **Declarative Rules (`rules/`)**: `games/{gimi,srmi,zzmi,wwmi,efmi}.json`, `catalogs/{gimi,srmi,zzmi,wwmi,efmi}.json`, `keybinds/default_reserved.json`, `managers/known_markers.json`.
 

@@ -1,4 +1,4 @@
-"""CLI entry point for modfix-mcp (doctor, serve, diagnose, repair, batch, rollback, harvest, render-preview, tools-check)."""
+"""CLI entry point for modfix-mcp (doctor, serve, diagnose, repair, batch, rollback, harvest, render-preview, tools-check, migrate)."""
 
 from __future__ import annotations
 
@@ -368,6 +368,108 @@ def cmd_optimize(args: argparse.Namespace) -> int:
     return 0
 
 
+def _invoke_migration_tool(state_root: Path | None, name: str, arguments: dict[str, Any]) -> dict[str, Any]:
+    """Run an F4 dump-migration tool handler directly (no family scoping, no 16 KB projection)."""
+    ctx = ModfixContext(state_root=state_root)
+    return ctx.registry.get(name).handler(**arguments)
+
+
+def _copy_staged(staged: str, output: str | None) -> str | None:
+    if not output:
+        return None
+    out_p = Path(output)
+    out_p.parent.mkdir(parents=True, exist_ok=True)
+    out_p.write_bytes(Path(staged).read_bytes())
+    return str(out_p.resolve())
+
+
+def cmd_migrate(args: argparse.Namespace) -> int:
+    try:
+        if args.migrate_command == "snapshot":
+            res = _invoke_migration_tool(
+                args.state_root,
+                "catalog_snapshot_resources",
+                {
+                    "dump_dir": args.dump_dir,
+                    "game_id": args.game,
+                    "game_version": args.game_version,
+                    "anonymize": args.anonymize,
+                },
+            )
+            staged = res["staged_snapshot_path"]
+            summary: dict[str, Any] = {
+                "game_id": res["game_id"],
+                "game_version": res["game_version"],
+                "resource_counts": res["resource_counts"],
+                "staged_snapshot_path": staged,
+            }
+        elif args.migrate_command == "propose":
+            res = _invoke_migration_tool(
+                args.state_root,
+                "catalog_propose_migrations",
+                {
+                    "old_source": args.old_source,
+                    "new_source": args.new_source,
+                    "game_id": args.game,
+                    "from_version": args.from_version,
+                    "to_version": args.to_version,
+                    "focus_hashes": args.focus_hash or None,
+                    "focus_mod_dir": args.focus_mod_dir,
+                    "focus_only": args.focus_only,
+                    "count_tolerance_pct": args.count_tolerance_pct,
+                    "min_score": args.min_score,
+                },
+            )
+            staged = res["staged_candidates_path"]
+            cands = res.get("candidates", [])
+            tiers: dict[str, int] = {}
+            for c in cands:
+                tiers[str(c.get("tier"))] = tiers.get(str(c.get("tier")), 0) + 1
+            summary = {
+                "game_id": res.get("game_id"),
+                "from_version": res.get("from_version"),
+                "to_version": res.get("to_version"),
+                "candidate_count": len(cands),
+                "ambiguous_count": sum(1 for c in cands if c.get("ambiguous")),
+                "by_tier": dict(sorted(tiers.items())),
+                "unchanged_count": len(res.get("unchanged", [])),
+                "staged_candidates_path": staged,
+            }
+            if res.get("focus_report") is not None:
+                summary["focus_report"] = {
+                    k: v for k, v in res["focus_report"].items() if k != "items"
+                }
+        else:  # promote
+            res = _invoke_migration_tool(
+                args.state_root,
+                "catalog_promote_migrations",
+                {
+                    "candidates_path": args.candidates_path,
+                    "min_confidence": args.min_confidence,
+                    "accept_hashes": args.accept or None,
+                    "reject_hashes": args.reject or None,
+                    "include_ambiguous": args.include_ambiguous,
+                },
+            )
+            staged = res["staged_catalog_path"]
+            summary = {
+                "game_id": res.get("game_id"),
+                "promoted_count": res["promoted_count"],
+                "migrations": res["migrations"],
+                "intra_step_chains": res.get("provenance", {}).get("intra_step_chains", []),
+                "skipped_count": len(res.get("provenance", {}).get("skipped", [])),
+                "staged_catalog_path": staged,
+            }
+    except (FileNotFoundError, ValueError) as exc:
+        _print_json({"ok": False, "error": f"{type(exc).__name__}: {exc}"})
+        return 1
+    written = _copy_staged(staged, args.output)
+    if written:
+        summary["written_to"] = written
+    _print_json(summary)
+    return 0
+
+
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(
         prog="modfix-mcp",
@@ -469,6 +571,36 @@ def main(argv: list[str] | None = None) -> int:
     p_view.add_argument("--max-tex-size", type=int, default=768)
     p_view.add_argument("--state-root", type=Path, default=None)
 
+    p_mig = sub.add_parser(
+        "migrate", help="Hash migration after a game update: snapshot / propose / promote (FrameAnalysis dumps)"
+    )
+    mig_sub = p_mig.add_subparsers(dest="migrate_command", required=True)
+    p_ms = mig_sub.add_parser("snapshot", help="Fingerprint a FrameAnalysis dump into a reusable snapshot JSON")
+    p_ms.add_argument("dump_dir")
+    p_ms.add_argument("--game", required=True)
+    p_ms.add_argument("--game-version", default=None)
+    p_ms.add_argument("--anonymize", action="store_true", help="Redact local paths for safe sharing")
+    p_mp = mig_sub.add_parser("propose", help="Propose old->new hash candidates between two snapshots or dump dirs")
+    p_mp.add_argument("old_source", help="Old snapshot JSON or dump dir")
+    p_mp.add_argument("new_source", help="New snapshot JSON or dump dir")
+    p_mp.add_argument("--game", required=True)
+    p_mp.add_argument("--from-version", default=None)
+    p_mp.add_argument("--to-version", default=None)
+    p_mp.add_argument("--focus-hash", action="append", default=[], help="Hash your mods use (repeatable)")
+    p_mp.add_argument("--focus-mod-dir", default=None, help="Mod folder whose INI hashes to focus on")
+    p_mp.add_argument("--focus-only", action="store_true")
+    p_mp.add_argument("--count-tolerance-pct", type=float, default=15.0)
+    p_mp.add_argument("--min-score", type=float, default=0.35)
+    p_mpr = mig_sub.add_parser("promote", help="Promote reviewed candidates into a catalog with migrations + migration_meta")
+    p_mpr.add_argument("candidates_path")
+    p_mpr.add_argument("--min-confidence", type=float, default=0.85)
+    p_mpr.add_argument("--accept", action="append", default=[], help="Old hash to promote regardless of score (repeatable)")
+    p_mpr.add_argument("--reject", action="append", default=[], help="Old hash never to promote (repeatable)")
+    p_mpr.add_argument("--include-ambiguous", action="store_true")
+    for p_m in (p_ms, p_mp, p_mpr):
+        p_m.add_argument("--output", default=None, help="Also copy the full result JSON to this path")
+        p_m.add_argument("--state-root", type=Path, default=None)
+
     args = parser.parse_args(argv)
     if args.command == "doctor":
         return cmd_doctor()
@@ -495,6 +627,8 @@ def main(argv: list[str] | None = None) -> int:
         return cmd_render_preview(args)
     if args.command == "viewer":
         return cmd_viewer(args)
+    if args.command == "migrate":
+        return cmd_migrate(args)
     return 1
 
 
