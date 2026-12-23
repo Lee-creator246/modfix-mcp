@@ -170,6 +170,7 @@ version = "0.1.0"
 dependencies = [
  "modfix-core",
  "serde",
+ "serde_json",
 ]
 
 [[package]]

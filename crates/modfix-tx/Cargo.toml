@@ -7,3 +7,4 @@ license.workspace = true
 [dependencies]
 modfix-core = { path = "../modfix-core" }
 serde.workspace = true
+serde_json.workspace = true

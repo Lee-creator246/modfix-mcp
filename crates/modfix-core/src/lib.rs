@@ -27,6 +27,8 @@ pub enum ModfixError {
     ProtectedManagerMetadata(String),
     #[error("rejected staged blob integrity mismatch: {0}")]
     BlobIntegrityMismatch(String),
+    #[error("rejected disable-rename: target already exists: {0}")]
+    RenameTargetExists(String),
 }
 
 #[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
