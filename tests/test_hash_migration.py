@@ -413,3 +413,40 @@ def test_focus_only_keeps_ib_anchors_for_draw_context(tmp_path: Path) -> None:
     assert c["tier"] == "high"
     assert doc["unmatched_old"] == []
     assert doc["summary"]["candidate_count"] == 1
+
+
+def test_identical_bytes_with_several_new_targets_uses_context_and_is_not_auto_promoted(
+    tmp_path: Path,
+) -> None:
+    # Placeholder textures (flat black/white/normal) often share identical bytes. Here the new
+    # version binds the same bytes under two hashes; the alphabetically first one (f0000000) is
+    # drawn with the face, the right one (f0000009) with the body like the old c0000009.
+    old, new = _make_dumps(tmp_path)
+    (new / f"000040-ps-t1=f0000000-{_SHADERS}.dds").write_bytes(_dds_bc7(9))
+    doc = propose_hash_migrations(old, new)
+    c = _by_old(doc)["c0000009"]
+    assert c["new_hash"] == "f0000009"  # picked by draw context, not by alphabetical order
+    assert c["tier"] != "exact"
+    assert c["ambiguous"] is True
+    assert c["evidence"]["content_crc32c"] == "identical_shared"
+    assert c["evidence"]["identical_new_targets"] == 2
+    assert c["evidence"]["draw_context"] == 1.0
+    cat = promote_migration_candidates(doc)
+    assert "c0000009" not in cat["migrations"]
+    assert {"old_hash": "c0000009", "reason": "ambiguous"} in cat["provenance"]["skipped"]
+    # A human review can still accept it.
+    assert promote_migration_candidates(doc, accept=["c0000009"])["migrations"]["c0000009"] == (
+        "f0000009"
+    )
+
+
+def test_identical_bytes_without_context_is_ambiguous(tmp_path: Path) -> None:
+    old, new = _make_dumps(tmp_path)
+    (new / f"000040-ps-t1=f0000000-{_SHADERS}.dds").write_bytes(_dds_bc7(9))
+    old_snap, new_snap = build_resource_snapshot(old), build_resource_snapshot(new)
+    for snap in (old_snap, new_snap):
+        for rec in snap["resources"].values():
+            rec.pop("contexts", None)
+    c = _by_old(propose_hash_migrations(old_snap, new_snap))["c0000009"]
+    assert c["ambiguous"] is True
+    assert c["tier"] != "exact" and c["confidence"] < 0.85

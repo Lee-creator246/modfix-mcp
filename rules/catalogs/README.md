@@ -92,7 +92,7 @@ optional `runner_up` and, for IBs with the same number of sub-mesh draws, `part_
 
 | tier | meaning |
 | --- | --- |
-| `exact` | identical bytes under a new hash (CRC32C + length) |
+| `exact` | identical bytes under exactly one new hash (CRC32C + length) |
 | `high` | confidence ≥ 0.85 |
 | `medium` | confidence ≥ 0.60 |
 | `low` | listed for review only (min score 0.35) |
@@ -108,6 +108,11 @@ How pairs are scored (kinds are never mixed):
   resource is bound with, after translating old IBs through the IB matches (medium or better,
   non-ambiguous) and unchanged IBs. Textures with no usable context and no CRC evidence are capped
   at 0.75, so they can never reach `high` on format and size alone.
+- **Shared identical bytes**: when the same bytes appear under several new hashes (or several old
+  hashes), as with flat placeholder textures or generic quad buffers, the pairs are not `exact`.
+  They score `0.5 + 0.5 × draw context` (0.75 without context), carry
+  `evidence.content_crc32c = "identical_shared"` and are always `ambiguous`, so they are promoted
+  only when listed in `accept_hashes`.
 - Assignment is one-to-one per kind, greedy by descending score.
 
 Candidate files are **never** read as truth: `hash_lookup_catalog` ignores documents whose `kind` is

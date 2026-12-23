@@ -640,14 +640,29 @@ def _match_kind(
     """Greedy one-to-one assignment by descending score, with per-pair margin to the runner-up."""
     old_keys = sorted(old_items)
     new_keys = sorted(new_items)
+
     # Exact content matches first (hash changed but bytes did not, e.g. a descriptor change).
+    # Only a *unique* byte-identical pair is "exact". Placeholder resources (flat black/white/
+    # normal textures, generic quad buffers) often share identical bytes across several hashes;
+    # then identical bytes prove nothing about which target is right, so those pairs are scored
+    # by draw context and always flagged ambiguous (never auto-promoted).
+    def _content_key(r: dict[str, Any]) -> tuple[int, int] | None:
+        if "content_crc32c" in r and r.get("byte_len"):
+            return (r["content_crc32c"], r["byte_len"])
+        return None
+
     by_crc: dict[tuple[int, int], list[str]] = {}
     for nk in new_keys:
-        r = new_items[nk]
-        if "content_crc32c" in r and r.get("byte_len"):
-            by_crc.setdefault((r["content_crc32c"], r["byte_len"]), []).append(nk)
+        key = _content_key(new_items[nk])
+        if key is not None:
+            by_crc.setdefault(key, []).append(nk)
+    old_crc_count: dict[tuple[int, int], int] = {}
+    for ok in old_keys:
+        key = _content_key(old_items[ok])
+        if key is not None:
+            old_crc_count[key] = old_crc_count.get(key, 0) + 1
 
-    pairs: list[tuple[float, str, str, dict[str, Any], bool]] = []
+    pairs: list[tuple[float, str, str, dict[str, Any], bool, bool]] = []
     row_best: dict[str, list[float]] = {}
     col_best: dict[str, list[float]] = {}
 
@@ -659,15 +674,31 @@ def _match_kind(
 
     for ok in old_keys:
         o = old_items[ok]
-        exact_hits = (
-            by_crc.get((o.get("content_crc32c"), o.get("byte_len")), [])
-            if o.get("byte_len")
-            else []
-        )
+        okey = _content_key(o)
+        exact_hits = by_crc.get(okey, []) if okey is not None else []
+        old_sources = old_crc_count.get(okey, 0) if okey is not None else 0
+        shared_content = bool(exact_hits) and (len(exact_hits) > 1 or old_sources > 1)
         for nk in new_keys:
             n = new_items[nk]
-            if nk in exact_hits:
+            forced_ambiguous = False
+            if nk in exact_hits and not shared_content:
                 score, ev, exact = 1.0, {"content_crc32c": "identical"}, True
+            elif nk in exact_hits:
+                exact = False
+                forced_ambiguous = True
+                ev = {
+                    "content_crc32c": "identical_shared",
+                    "identical_new_targets": len(exact_hits),
+                    "identical_old_sources": old_sources,
+                }
+                ctx = (
+                    _context_score(o.get("contexts"), n.get("contexts"), anchor_map)
+                    if kind != "ib"
+                    else None
+                )
+                ev["draw_context"] = round(ctx, 4) if ctx is not None else None
+                # Identical bytes give a floor; draw context decides between the targets.
+                score = 0.5 + 0.5 * ctx if ctx is not None else NO_CONTEXT_TEXTURE_CAP
             else:
                 exact = False
                 if kind == "ib":
@@ -690,7 +721,7 @@ def _match_kind(
             _push_top(row_best, ok, score)
             _push_top(col_best, nk, score)
             if score >= min_score:
-                pairs.append((score, ok, nk, ev, exact))
+                pairs.append((score, ok, nk, ev, exact, forced_ambiguous))
 
     pairs.sort(key=lambda t: (-t[0], t[1], t[2]))
     used_old: set[str] = set()
@@ -698,12 +729,12 @@ def _match_kind(
     results: list[dict[str, Any]] = []
     # Second-best new hash per old hash (for the report).
     best_per_old: dict[str, list[tuple[float, str]]] = {}
-    for score, ok, nk, _ev, _ex in pairs:
+    for score, ok, nk, _ev, _ex, _fa in pairs:
         lst = best_per_old.setdefault(ok, [])
         if len(lst) < 2:
             lst.append((score, nk))
 
-    for score, ok, nk, ev, exact in pairs:
+    for score, ok, nk, ev, exact, forced_ambiguous in pairs:
         if ok in used_old or nk in used_new:
             continue
         used_old.add(ok)
@@ -716,7 +747,7 @@ def _match_kind(
             conf = 1.0
         else:
             conf = score * (0.6 + 0.4 * min(1.0, margin / FULL_MARGIN))
-        ambiguous = (not exact) and margin < AMBIGUOUS_MARGIN
+        ambiguous = forced_ambiguous or ((not exact) and margin < AMBIGUOUS_MARGIN)
         cand: dict[str, Any] = {
             "old_hash": ok,
             "new_hash": nk,
