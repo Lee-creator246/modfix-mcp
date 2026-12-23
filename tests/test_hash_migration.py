@@ -468,3 +468,16 @@ def test_txt_header_is_streamed_and_stops_at_first_data_row() -> None:
     # A header-less file is cut off after a bounded number of lines.
     hdr = _parse_txt_header(f"junk line {i}" for i in range(10**7))
     assert hdr == {}
+
+
+def test_geometry_signature_without_layout_only_for_vb0(tmp_path: Path) -> None:
+    # Without a .txt layout, only vb0 is assumed to start with float3 positions; vb1 (UVs) and
+    # vb2 (blend indices/weights) would otherwise yield a noisy "geometry" feature.
+    data = _positions(64, (1.0, 2.0, 0.5))
+    for slot, h in (("vb0", "b0000001"), ("vb1", "b0000002"), ("vb2", "b0000003")):
+        (tmp_path / f"000001-{slot}={h}-{_SHADERS}.txt").write_text("stride: 40\n", "utf-8")
+        (tmp_path / f"000001-{slot}={h}-{_SHADERS}.buf").write_bytes(data)
+    res = build_resource_snapshot(tmp_path)["resources"]
+    assert "geometry" in res["b0000001"]["vb"]
+    assert "geometry" not in res["b0000002"]["vb"]
+    assert "geometry" not in res["b0000003"]["vb"]

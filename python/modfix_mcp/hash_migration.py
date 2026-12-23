@@ -412,7 +412,12 @@ def build_resource_snapshot(
             elif "txt_vertex_count" in e:
                 vb["vertex_count"] = e["txt_vertex_count"]
             layout = vb["layout"]
-            pos_ok = (not layout) or (layout and layout[0].startswith("POSITION0:R32G32B32"))
+            if layout:
+                pos_ok = layout[0].startswith("POSITION0:R32G32B32")
+            else:
+                # No layout header: only vb0 conventionally starts with float3 positions; vb1/vb2
+                # usually hold UVs or blend indices/weights and would give a noisy signature.
+                pos_ok = "vb0" in e["slots"]
             if raw is not None and stride and pos_ok and e["kind"] == "vb":
                 sig = _position_signature(raw, stride)
                 if sig:

@@ -134,7 +134,7 @@ listing accepted/rejected/skipped hashes. Ambiguous candidates are skipped unles
   only by draw context; without it they stay `ambiguous`. Review them by eye before accepting.
 - Only per-draw file names are parsed (deduped-only dumps without per-draw names give no context),
   shader and constant-buffer hashes are not mapped, and the geometry signature assumes `float3`
-  positions at offset 0 of the VB.
+  positions at offset 0 of the VB (without a `.txt` input layout it is computed for `vb0` only).
 - Pairwise scoring is O(n·m) per kind in pure Python; very large dumps take seconds to minutes.
 - Scores are heuristics tuned on synthetic fixtures (`tests/test_hash_migration.py`), not on real
   game data yet. Treat `high` as "very likely", not as verified.
