@@ -19,3 +19,9 @@
 7. **No `texture2ddecoder` for BC6H**: Use `rusty_dds` / `bcn-decode` / `DirectXTex`.
 8. **Verification Before Completion**: Run `.\scripts\verify.ps1` (`-Full` or `-RebuildNative` after `crates/` or `native_bridge.py` edits) instead of verbose `pytest -v`.
 9. **Context & Hybrid Hygiene**: Read `docs/handoff.md` first (load `docs/architecture.md`, `docs/mcp-contracts.md`, or `docs/tool-inventory.md` only on demand). Check `git status --short` before writing when alternating between Antigravity and Gemini.
+
+## Commit Messages
+
+- Format: `<type>(<scope>): <中文说明>`, e.g. `fix(f6): 强制回滚时备份手改内容`. Types: `feat` / `fix` / `docs` / `test` / `ci` / `build` / `refactor` / `style` / `chore`; scope is optional (`f6`, `hash`, `verify`, ...).
+- One focused change per commit so any commit can be reverted alone; put the why in the body when it is not obvious.
+- Run `.\scripts\verify.ps1` before pushing. Never force-push `main`.
