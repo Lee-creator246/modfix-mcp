@@ -24,10 +24,107 @@ def _is_hex_hash(val: Any) -> bool:
     return isinstance(val, str) and bool(_HEX_HASH_RE.match(val.strip()))
 
 
+_PART_MAP_KEYS = ("old_first_index", "new_first_index", "old_index_count", "new_index_count")
+_META_SCALAR_KEYS = (
+    "resource_kind",
+    "confidence",
+    "tier",
+    "source",
+    "reviewed",
+    "from_version",
+    "to_version",
+)
+
+
+def clean_part_map(part_map: Any) -> list[dict[str, int]] | None:
+    """Validate an IB ``part_map`` (old/new first index + index count per sub-mesh draw).
+
+    Returns a normalized copy, or ``None`` when the value is missing or malformed in any row,
+    so a half-valid map can never be used to rewrite ``match_first_index``.
+    """
+    if not isinstance(part_map, list) or not part_map:
+        return None
+    rows: list[dict[str, int]] = []
+    for entry in part_map:
+        if not isinstance(entry, dict):
+            return None
+        row: dict[str, int] = {}
+        for key in _PART_MAP_KEYS:
+            val = entry.get(key)
+            if isinstance(val, bool) or not isinstance(val, int) or val < 0:
+                return None
+            row[key] = val
+        rows.append(row)
+    return rows
+
+
+def compose_part_maps(maps: list[list[dict[str, int]]]) -> list[dict[str, int]] | None:
+    """Chain per-hop part maps (v1->v2, v2->v3, ...) into one v1->vN map.
+
+    Every row must find its successor (same first index and index count); otherwise the
+    chain is not trustworthy and ``None`` is returned.
+    """
+    if not maps:
+        return None
+    composed = [dict(r) for r in maps[0]]
+    for nxt in maps[1:]:
+        by_old = {(r["old_first_index"], r["old_index_count"]): r for r in nxt}
+        out: list[dict[str, int]] = []
+        for row in composed:
+            succ = by_old.get((row["new_first_index"], row["new_index_count"]))
+            if succ is None:
+                return None
+            out.append(
+                {
+                    "old_first_index": row["old_first_index"],
+                    "new_first_index": succ["new_first_index"],
+                    "old_index_count": row["old_index_count"],
+                    "new_index_count": succ["new_index_count"],
+                }
+            )
+        composed = out
+    return composed
+
+def _merge_migration_meta(
+    payload: dict[str, Any],
+    migration_meta: dict[str, dict[str, Any]],
+    source: str | None,
+) -> None:
+    """Ingest ``migration_meta`` entries that agree with the same payload's ``migrations``."""
+    meta = payload.get("migration_meta")
+    own = payload.get("migrations")
+    if not isinstance(meta, dict) or not isinstance(own, dict):
+        return
+    own_map = {
+        str(k).strip().lower(): str(v).strip().lower()
+        for k, v in own.items()
+        if _is_hex_hash(k) and _is_hex_hash(v)
+    }
+    for old_h, entry in meta.items():
+        if not _is_hex_hash(old_h) or not isinstance(entry, dict):
+            continue
+        ok = old_h.strip().lower()
+        new_h = str(entry.get("new_hash", "")).strip().lower()
+        if not new_h or own_map.get(ok) != new_h:
+            continue  # meta that does not describe this catalog's own migration is ignored
+        clean: dict[str, Any] = {"new_hash": new_h}
+        for key in _META_SCALAR_KEYS:
+            if key in entry and isinstance(entry[key], str | int | float | bool | type(None)):
+                clean[key] = entry[key]
+        pm = clean_part_map(entry.get("part_map"))
+        if pm is not None:
+            clean["part_map"] = pm
+        if source:
+            clean["catalog_source"] = source
+        migration_meta[ok] = clean
+
+
 def _merge_catalog_payload(
     payload: dict[str, Any],
     migrations: dict[str, str],
     verified_hashes: dict[str, dict[str, Any]],
+    migration_meta: dict[str, dict[str, Any]] | None = None,
+    source: str | None = None,
 ) -> None:
     """Ingest declarative JSON catalog in standard, flat {old:new}, or hash_chains format."""
     if not isinstance(payload, dict):
@@ -44,6 +141,8 @@ def _merge_catalog_payload(
             for k, v in sub.items():
                 if _is_hex_hash(k) and _is_hex_hash(v):
                     migrations[k.strip().lower()] = v.strip().lower()
+    if migration_meta is not None:
+        _merge_migration_meta(payload, migration_meta, source)
 
     # 2. Explicit verified_hashes dict or list
     vh = payload.get("verified_hashes")
@@ -199,9 +298,28 @@ def load_game_catalogs(
     state_root: Path | None = None,
 ) -> tuple[dict[str, str], dict[str, dict[str, Any]], list[str]]:
     """Load merged (migrations, verified_hashes, sources_loaded) from game rules, rules/catalogs/, external config/env, and optional file."""
+    bundle = load_game_catalog_bundle(
+        rules_root, game_id, extra_catalog_path, state_root=state_root
+    )
+    return bundle["migrations"], bundle["verified_hashes"], bundle["sources"]
+
+
+def load_game_catalog_bundle(
+    rules_root: Path,
+    game_id: str,
+    extra_catalog_path: str | None = None,
+    *,
+    state_root: Path | None = None,
+) -> dict[str, Any]:
+    """Like :func:`load_game_catalogs`, plus ``migration_meta`` (confidence, tier, IB ``part_map``).
+
+    Meta is kept only while it still describes the merged migration: when a later catalog
+    remaps the same old hash to a different new hash, the earlier entry's meta is dropped.
+    """
     gid = game_id.lower()
     migrations: dict[str, str] = {}
     verified_hashes: dict[str, dict[str, Any]] = {}
+    migration_meta: dict[str, dict[str, Any]] = {}
     sources: list[str] = []
     seen_sources: set[str] = set()
 
@@ -211,7 +329,11 @@ def load_game_catalogs(
         if key in seen_sources:
             return
         _merge_catalog_payload(
-            json.loads(resolved.read_text(encoding="utf-8-sig")), migrations, verified_hashes
+            json.loads(resolved.read_text(encoding="utf-8-sig")),
+            migrations,
+            verified_hashes,
+            migration_meta,
+            str(resolved),
         )
         seen_sources.add(key)
         sources.append(str(resolved))
@@ -241,7 +363,17 @@ def load_game_catalogs(
             raise FileNotFoundError(f"Catalog file not found: {extra_catalog_path}")
         _ingest_file(cp)
 
-    return migrations, verified_hashes, sources
+    migration_meta = {
+        old_h: meta
+        for old_h, meta in migration_meta.items()
+        if migrations.get(old_h) == meta["new_hash"]
+    }
+    return {
+        "migrations": migrations,
+        "verified_hashes": verified_hashes,
+        "migration_meta": migration_meta,
+        "sources": sources,
+    }
 
 
 def _is_drm_dir(mod_dir: Path) -> bool:

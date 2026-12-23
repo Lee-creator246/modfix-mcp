@@ -13,7 +13,11 @@ from ..binary_inspect import (
     inspect_position_buffer,
     inspect_vertex_color_buffer,
 )
-from ..catalog_store import harvest_verified_baseline, load_game_catalogs
+from ..catalog_store import (
+    compose_part_maps,
+    harvest_verified_baseline,
+    load_game_catalog_bundle,
+)
 from ..contracts import ToolFamily
 from ..dds_inspect import inspect_dds_header_fast
 from ..native_bridge import inspect_dds_bytes, inspect_efmi_shapekeys, inspect_stride
@@ -45,6 +49,7 @@ def _resolve_hash_chain(
     old_hash: str,
     migration_map: dict[str, str],
     verified_hashes: dict[str, dict[str, Any]] | None = None,
+    migration_meta: dict[str, dict[str, Any]] | None = None,
 ) -> dict[str, Any]:
     start = old_hash.lower()
     if start not in migration_map:
@@ -75,12 +80,29 @@ def _resolve_hash_chain(
             }
         seen.append(nxt)
         cur = nxt
-    return {
+    result: dict[str, Any] = {
         "old_hash": old_hash,
         "status": "outdated",
         "new_hash": cur,
         "hops": seen,
     }
+    if migration_meta:
+        hop_meta = [
+            {"old_hash": a, **migration_meta[a]}
+            for a in seen[:-1]
+            if a in migration_meta
+        ]
+        if hop_meta:
+            result["hop_meta"] = hop_meta
+            steps = [migration_meta.get(a, {}).get("part_map") for a in seen[:-1]]
+            if all(steps):
+                composed = compose_part_maps(steps)
+                if composed is not None:
+                    result["part_map"] = composed
+            result["auto_unreviewed"] = any(
+                m.get("source") == "auto_candidate" and not m.get("reviewed") for m in hop_meta
+            )
+    return result
 
 
 def register(ctx: ModfixContext) -> None:
@@ -89,18 +111,22 @@ def register(ctx: ModfixContext) -> None:
         hashes: list[str],
         catalog_path: str | None = None,
     ) -> dict[str, Any]:
-        known_map, verified_hashes, sources = load_game_catalogs(
+        bundle = load_game_catalog_bundle(
             ctx.rules_root,
             game_id,
             extra_catalog_path=catalog_path,
             state_root=ctx.state_root,
         )
-        matches = [_resolve_hash_chain(h, known_map, verified_hashes) for h in hashes]
+        known_map = bundle["migrations"]
+        verified_hashes = bundle["verified_hashes"]
+        meta = bundle["migration_meta"]
+        matches = [_resolve_hash_chain(h, known_map, verified_hashes, meta) for h in hashes]
         return {
             "game_id": game_id,
             "catalog_entries": len(known_map),
             "verified_entries": len(verified_hashes),
-            "catalog_sources": sources,
+            "migration_meta_entries": len(meta),
+            "catalog_sources": bundle["sources"],
             "matches": matches,
         }
 
