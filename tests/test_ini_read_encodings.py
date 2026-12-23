@@ -94,3 +94,22 @@ def test_scene_assembly_reads_non_utf8_ini(tmp_path: Path, enc: str, word: str) 
     scene = assemble_mod_scene(mod, "zzmi", ctx.rules_root)
     assert scene["part_count"] == 1
     assert scene["parts"][0]["section"] == f"TextureOverrideBodyA{word}"
+
+
+@pytest.mark.parametrize(("enc", "word"), ENCODINGS)
+def test_catalog_harvest_reads_non_utf8_ini(tmp_path: Path, enc: str, word: str) -> None:
+    mod = tmp_path / "Mods" / "HarvestMod"
+    mod.mkdir(parents=True)
+    (mod / "mod.ini").write_bytes(
+        _encode_ini(
+            f"; {word}\n"
+            f"[TextureOverride{word}]\n"
+            "hash = cafe1234\n"
+            "[ResourceBuf]\n"
+            "stride = 40\n",
+            enc,
+        )
+    )
+    cat = harvest_verified_baseline(str(tmp_path / "Mods"), "gimi", ignored_markers=[])
+    rec = cat["verified_hashes"]["cafe1234"]
+    assert rec["sections"] == [f"TextureOverride{word}"]

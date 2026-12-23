@@ -13,6 +13,7 @@ from typing import Any
 
 from .dds_inspect import inspect_dds_header_fast
 from .native_bridge import inspect_dds_bytes, parse_ini_cst
+from .text_codec import decode_text_lenient
 
 _HEX_HASH_RE = re.compile(r"^[0-9a-fA-F]{6,16}$")
 _DRM_EXTS = {".enc", ".locked", ".hwid"}
@@ -334,7 +335,7 @@ def harvest_verified_baseline(
                 if b"\x00" in raw and not raw.startswith((b"\xff\xfe", b"\xfe\xff")):
                     continue
                 input_digests.append(hashlib.sha256(raw).hexdigest())
-                doc = parse_ini_cst(raw.decode("utf-8", errors="replace"))
+                doc = parse_ini_cst(decode_text_lenient(raw)[0])
                 for h_item in doc.get("symbols", {}).get("hashes", []):
                     h_val = str(h_item["hash"]).lower()
                     if not _is_hex_hash(h_val):
