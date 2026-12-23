@@ -9,6 +9,7 @@ from typing import Any
 
 from .cst_engine import rebuild_kv_line, render_cst_raw_lines
 from .native_bridge import parse_ini_cst
+from .text_codec import read_text_lenient
 
 # Raw punctuation tokens that break NRMM / 3DMigoto locale handling -> canonical VK_* names
 PUNCT_TO_VK: dict[str, str] = {
@@ -573,7 +574,7 @@ def audit_mod_keybinds(
         if any(m.lower() in rel_posix.lower() for m in ignored_markers):
             continue
         try:
-            txt = p.read_bytes().decode("utf-8", errors="replace")
+            txt = read_text_lenient(p)
         except OSError:
             continue
         doc = parse_ini_cst(txt)

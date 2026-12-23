@@ -55,3 +55,27 @@ def test_scan_reads_non_utf8_ini(tmp_path: Path, enc: str, word: str) -> None:
     assert data["protection_status"] == "clean"
     assert data["inferred_game_id"] == "zzmi"
     assert "$managed_slot_id" in data["intrusive_manager_tags_found"]
+
+
+@pytest.mark.parametrize(("enc", "word"), ENCODINGS)
+def test_keybind_audit_reads_non_utf8_ini(tmp_path: Path, enc: str, word: str) -> None:
+    mod = tmp_path / "KeyMod"
+    mod.mkdir()
+    (mod / "mod.ini").write_bytes(
+        _encode_ini(
+            "[Constants]\n"
+            "global persist $coat = 0\n"
+            f"; {word}\n"
+            f"[Key{word}]\n"
+            "condition = $active == 1\n"
+            "key = VK_F6\n"
+            "type = cycle\n"
+            "$coat = 0,1\n",
+            enc,
+        )
+    )
+    ctx = ModfixContext(state_root=tmp_path / ".modfix")
+    audit = ctx.invoke("ini_audit_keybinds", {"mod_root": str(mod), "game_id": "zzmi"})
+    assert audit["ok"] is True
+    sections = {k["section"] for k in audit["data"]["keybinds"]}
+    assert f"Key{word}" in sections
