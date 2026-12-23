@@ -11,6 +11,12 @@ from typing import TYPE_CHECKING, Any
 
 from ..binary_inspect import inspect_index_buffer, inspect_position_buffer
 from ..contracts import ToolFamily
+from ..hash_migration import (
+    build_resource_snapshot,
+    collect_referenced_hashes,
+    promote_migration_candidates,
+    propose_hash_migrations,
+)
 from ..registry import ToolSpec
 from ..shader_inspect import inspect_shader_bytes
 
@@ -601,6 +607,104 @@ def register(ctx: ModfixContext) -> None:
             "destructive_execution_blocked": True,
         }
 
+    def _stage_catalog(file_name: str, payload: dict[str, Any]) -> Path:
+        cat_dir = ctx.state_root / "sessions" / ctx.evidence.session_id / "catalogs"
+        cat_dir.mkdir(parents=True, exist_ok=True)
+        staged = cat_dir / file_name
+        staged.write_text(
+            json.dumps(payload, ensure_ascii=False, indent=2, sort_keys=True), encoding="utf-8"
+        )
+        return staged
+
+    def _safe_label(label: str | None, default: str) -> str:
+        raw = (label or default).strip() or default
+        return "".join(ch if ch.isalnum() or ch in "._-" else "_" for ch in raw)
+
+    def catalog_snapshot_resources(
+        dump_dir: str,
+        game_id: str,
+        game_version: str | None = None,
+        anonymize: bool = False,
+    ) -> dict[str, Any]:
+        snap = build_resource_snapshot(
+            dump_dir, game_id=game_id, game_version=game_version, anonymize=anonymize
+        )
+        staged = _stage_catalog(
+            f"{game_id.lower()}_snapshot_{_safe_label(game_version, 'unversioned')}.json", snap
+        )
+        return {
+            "game_id": snap["game_id"],
+            "game_version": snap["game_version"],
+            "resource_counts": snap["resource_counts"],
+            "provenance": snap["provenance"],
+            "read_only_source": True,
+            "staged_snapshot_path": str(staged),
+        }
+
+    def catalog_propose_migrations(
+        old_source: str,
+        new_source: str,
+        game_id: str,
+        from_version: str | None = None,
+        to_version: str | None = None,
+        focus_hashes: list[str] | None = None,
+        focus_mod_dir: str | None = None,
+        focus_only: bool = False,
+        count_tolerance_pct: float = 15.0,
+        min_score: float = 0.35,
+    ) -> dict[str, Any]:
+        focus = list(focus_hashes or [])
+        if focus_mod_dir:
+            focus.extend(collect_referenced_hashes(focus_mod_dir).keys())
+        doc = propose_hash_migrations(
+            old_source,
+            new_source,
+            game_id=game_id,
+            from_version=from_version,
+            to_version=to_version,
+            focus_hashes=focus or None,
+            focus_only=focus_only,
+            count_tolerance_pct=count_tolerance_pct,
+            min_score=min_score,
+        )
+        name = (
+            f"{game_id.lower()}_migration_candidates_"
+            f"{_safe_label(doc.get('from_version'), 'old')}_to_"
+            f"{_safe_label(doc.get('to_version'), 'new')}.json"
+        )
+        staged = _stage_catalog(name, doc)
+        return {**doc, "read_only_source": True, "staged_candidates_path": str(staged)}
+
+    def catalog_promote_migrations(
+        candidates_path: str,
+        min_confidence: float = 0.85,
+        accept_hashes: list[str] | None = None,
+        reject_hashes: list[str] | None = None,
+        include_ambiguous: bool = False,
+    ) -> dict[str, Any]:
+        cp = Path(candidates_path)
+        if not cp.is_file():
+            raise FileNotFoundError(f"candidates_path not found: {candidates_path}")
+        doc = json.loads(cp.read_text(encoding="utf-8-sig"))
+        catalog = promote_migration_candidates(
+            doc,
+            min_confidence=min_confidence,
+            accept=accept_hashes,
+            reject=reject_hashes,
+            include_ambiguous=include_ambiguous,
+        )
+        gid = str(catalog.get("game_id") or "unknown").lower()
+        name = (
+            f"{gid}_migrations_{_safe_label(doc.get('from_version'), 'old')}_to_"
+            f"{_safe_label(doc.get('to_version'), 'new')}.json"
+        )
+        staged = _stage_catalog(name, catalog)
+        return {
+            **catalog,
+            "promoted_count": len(catalog["migrations"]),
+            "staged_catalog_path": str(staged),
+        }
+
     ctx.registry.register(
         ToolSpec(
             name="dump_parse_frame_analysis",
@@ -680,5 +784,72 @@ def register(ctx: ModfixContext) -> None:
             destructive=False,
             handler=runtime_probe_bridge,
             stage="P1",
+        )
+    )
+    ctx.registry.register(
+        ToolSpec(
+            name="catalog_snapshot_resources",
+            family=ToolFamily.DUMP,
+            description="Read-only fingerprint of IB/VB/texture/SRV resources in a FrameAnalysis dump into a reusable JSON snapshot (take one before each game update).",
+            input_schema={
+                "type": "object",
+                "required": ["dump_dir", "game_id"],
+                "properties": {
+                    "dump_dir": {"type": "string"},
+                    "game_id": {"type": "string"},
+                    "game_version": {"type": "string"},
+                    "anonymize": {"type": "boolean", "default": False},
+                },
+            },
+            destructive=False,
+            stage="P1",
+            handler=catalog_snapshot_resources,
+        )
+    )
+    ctx.registry.register(
+        ToolSpec(
+            name="catalog_propose_migrations",
+            family=ToolFamily.DUMP,
+            description="Propose old->new hash migration candidates (confidence, tier, ambiguity, evidence, IB part map) between two snapshots or dump dirs; output is unreviewed and never auto-loaded.",
+            input_schema={
+                "type": "object",
+                "required": ["old_source", "new_source", "game_id"],
+                "properties": {
+                    "old_source": {"type": "string"},
+                    "new_source": {"type": "string"},
+                    "game_id": {"type": "string"},
+                    "from_version": {"type": "string"},
+                    "to_version": {"type": "string"},
+                    "focus_hashes": {"type": "array", "items": {"type": "string"}},
+                    "focus_mod_dir": {"type": "string"},
+                    "focus_only": {"type": "boolean", "default": False},
+                    "count_tolerance_pct": {"type": "number", "default": 15.0},
+                    "min_score": {"type": "number", "default": 0.35},
+                },
+            },
+            destructive=False,
+            stage="P1",
+            handler=catalog_propose_migrations,
+        )
+    )
+    ctx.registry.register(
+        ToolSpec(
+            name="catalog_promote_migrations",
+            family=ToolFamily.DUMP,
+            description="Promote reviewed hash migration candidates (confidence threshold + explicit accept/reject lists) into a staged catalog with migrations and migration_meta.",
+            input_schema={
+                "type": "object",
+                "required": ["candidates_path"],
+                "properties": {
+                    "candidates_path": {"type": "string"},
+                    "min_confidence": {"type": "number", "default": 0.85},
+                    "accept_hashes": {"type": "array", "items": {"type": "string"}},
+                    "reject_hashes": {"type": "array", "items": {"type": "string"}},
+                    "include_ambiguous": {"type": "boolean", "default": False},
+                },
+            },
+            destructive=False,
+            stage="P1",
+            handler=catalog_promote_migrations,
         )
     )

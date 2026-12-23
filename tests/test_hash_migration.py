@@ -322,6 +322,12 @@ def test_mcp_tools_snapshot_propose_promote_roundtrip(tmp_path: Path) -> None:
     old, new = _make_dumps(tmp_path)
     ctx = ModfixContext(state_root=tmp_path / ".modfix", session_id="s_mig_tools")
 
+    # The dump-migration tools live in the on-demand F4 (dump) family.
+    blocked = ctx.invoke("catalog_snapshot_resources", {"dump_dir": str(old), "game_id": "gimi"})
+    assert blocked["ok"] is False
+    assert "disabled" in blocked["error"].lower()
+    ctx.registry.scope(enable_families=["dump"])
+
     snap = ctx.invoke(
         "catalog_snapshot_resources",
         {"dump_dir": str(old), "game_id": "gimi", "game_version": "1.0", "anonymize": True},
