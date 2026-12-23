@@ -78,19 +78,53 @@ def _in_gb2312(ch: str) -> bool:
     return True
 
 
-def _looks_japanese(sjis_text: str, chinese_text: str | None) -> bool:
-    """cp932 wins over GBK only on clear evidence.
+def _has_kana_evidence(sjis_text: str) -> bool:
+    """Strong cp932 evidence: full-width kana and no half-width katakana.
 
     GBK Chinese read as cp932 almost always yields half-width katakana (GB2312 lead bytes
-    0xA1-0xDF are single-byte katakana in cp932), so any half-width katakana rules cp932 out.
-    Positive evidence is either kana (Japanese text nearly always has some) or, for kanji-only
-    text, the GBK reading being mostly rare characters outside GB2312 (Shift-JIS byte pairs
-    land in GBK's extension area, real Chinese text stays inside GB2312).
+    0xA1-0xDF are single-byte katakana in cp932), while real Japanese text nearly always has
+    kana. Kana in Shift-JIS need lead bytes 0x82/0x83, which only GBK's rare extension area
+    and almost no Western text use, so this check is safe to run first.
     """
     if any(_is_halfwidth_kana(ch) for ch in sjis_text):
         return False
-    if any(_is_kana(ch) for ch in sjis_text):
-        return True
+    return any(_is_kana(ch) for ch in sjis_text)
+
+
+def _looks_common_chinese(chinese_text: str) -> bool:
+    """Strong GBK evidence: every non-ASCII character is GB2312 punctuation or a level-1 hanzi.
+
+    Level-1 hanzi (the 3755 everyday characters, lead bytes 0xB0-0xD7) cover nearly all real
+    Chinese text. Shift-JIS kanji/kana and Western accented letters read as GBK land in the
+    extension area or in GB2312 level 2 instead (lower-case accents are bytes 0xE0-0xFF), so a
+    text made only of punctuation and level-1 hanzi is Chinese even when it is short, like
+    "X版" (cp1252 would read those two bytes as "°æ").
+    """
+    saw_hanzi = False
+    for ch in chinese_text:
+        if ord(ch) < 0x80:
+            continue
+        try:
+            b = ch.encode("gb2312")
+        except UnicodeEncodeError:
+            return False
+        if len(b) != 2 or not 0xA1 <= b[1] <= 0xFE:
+            return False
+        if 0xB0 <= b[0] <= 0xD7:
+            saw_hanzi = True
+        elif not 0xA1 <= b[0] <= 0xA9:
+            return False
+    return saw_hanzi
+
+
+def _looks_japanese_kanji_only(sjis_text: str, chinese_text: str | None) -> bool:
+    """Weak cp932 evidence for kanji-only text without kana.
+
+    Shift-JIS byte pairs land in GBK's extension area, real Chinese text stays inside GB2312,
+    so cp932 wins when the GBK reading is mostly rare characters outside GB2312.
+    """
+    if any(_is_halfwidth_kana(ch) for ch in sjis_text):
+        return False
     if chinese_text is None:
         return True
     if any(ch in _CJK_PUNCT for ch in chinese_text):
@@ -142,6 +176,20 @@ def _looks_western(latin_text: str, chinese_text: str | None) -> bool:
 
 
 def _pick_legacy(raw: bytes) -> tuple[str, str] | None:
+    """Pick among the legacy code pages that decode ``raw`` losslessly.
+
+    Strong evidence is checked before weak evidence, in this order:
+
+    1. cp932 with kana and no half-width katakana (``; テスト用`` must not become cp1252
+       ``; ƒeƒXƒg—p`` just because every trail byte is an ASCII letter);
+    2. GBK made only of GB2312 punctuation and level-1 hanzi (``; X版`` must not become
+       cp1252 ``; X°æ``);
+    3. cp1252 accented letters inside ASCII words (``Française`` is also valid GBK/cp932);
+    4. cp932 kanji-only text whose GBK reading is mostly rare characters;
+    5. otherwise GBK/GB18030, then cp932, then cp1252.
+
+    Whatever wins, the caller still gets a byte-exact round trip.
+    """
     chinese: tuple[str, str] | None = None
     for enc in _CHINESE_CODECS:
         text = _strict_round_trip(raw, enc)
@@ -149,16 +197,16 @@ def _pick_legacy(raw: bytes) -> tuple[str, str] | None:
             chinese = (text, enc)
             break
     chinese_text = chinese[0] if chinese else None
-
-    # Western first: accented letters inside ASCII words ("Française") are often valid
-    # GBK and cp932 double-byte pairs too (a trail byte may be an ASCII letter), while real
-    # CJK text never passes the stricter cp1252 word-shape test.
+    sjis_text = _strict_round_trip(raw, _JAPANESE_CODEC)
     latin_text = _strict_round_trip(raw, _WESTERN_CODEC)
+
+    if sjis_text is not None and _has_kana_evidence(sjis_text):
+        return sjis_text, _JAPANESE_CODEC
+    if chinese is not None and _looks_common_chinese(chinese[0]):
+        return chinese
     if latin_text is not None and _looks_western(latin_text, chinese_text):
         return latin_text, _WESTERN_CODEC
-
-    sjis_text = _strict_round_trip(raw, _JAPANESE_CODEC)
-    if sjis_text is not None and _looks_japanese(sjis_text, chinese_text):
+    if sjis_text is not None and _looks_japanese_kanji_only(sjis_text, chinese_text):
         return sjis_text, _JAPANESE_CODEC
 
     if chinese is not None:

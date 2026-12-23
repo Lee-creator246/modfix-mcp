@@ -20,6 +20,11 @@ CASES = [
     ("; Größe der Textur\r\n", "cp1252"),
     ("; café crème — très bien\r\n", "cp1252"),
     ("[KeyFrançaise]\r\n", "cp1252"),
+    ("; 90°C\r\n", "cp1252"),
+    ("; スカート\r\n", "cp932"),
+    # Review samples that used to be misread as cp1252 ("; ƒeƒXƒg—p" and "; X°æ").
+    ("; テスト用\r\n", "cp932"),
+    ("; X版\r\n", "gbk"),
 ]
 
 
