@@ -25,7 +25,7 @@
 - [x] `ini_audit_keybinds` (`tools/f2_ini.py` + `keybind_engine.py`) — CST `[Key*]` audit for raw punctuation/numpad VK syntax, global hotkey collisions (`rules/keybinds/default_reserved.json`), condition-aware in-mod duplicates, missing bindings, and conflict-free chord suggestions.
 
 ### F3: `static_assets` (Default ON)
-- [x] `hash_lookup_catalog` (`tools/f3_static.py` + `catalog_store.py`) — Merges `rules/games/`, `rules/catalogs/`, and external community JSONs (`verified_current`, chained `outdated`, `cycle_error`, `unknown`).
+- [x] `hash_lookup_catalog` (`tools/f3_static.py` + `catalog_store.py`) — Merges `rules/games/`, `rules/catalogs/`, and external community JSONs (`verified_current`, chained `outdated`, `cycle_error`, `unknown`); `outdated` matches from promoted catalogs also carry `hop_meta`, a hop-composed IB `part_map` and `auto_unreviewed`.
 - [x] `catalog_harvest_verified` (`tools/f3_static.py` + `catalog_store.py`) — Read-only harvest of verified working Mod(s) or game reference folders into declarative JSON baseline catalogs (`verified_hashes`, strides, texture formats, `mip0` CRC32C).
 - [x] `buf_inspect_binary` (`tools/f3_static.py` + `binary_inspect.py`) — Stride alignment, position/blend/index/vertex-color checks, and EFMI 560 B ShapeKey validation.
 - [x] `tex_inspect_dds` (`tools/f3_static.py` + `dds_inspect.py`) — DX9/DX10 headers, Castagnoli CRC32C, `mip0/1/2` CRC32C, BC1 1-bit alpha, truncation, `>32MiB`, color-space contract (no `texture2ddecoder`).
@@ -41,7 +41,7 @@
 - [x] `catalog_promote_migrations` (`tools/f4_dump.py` + `hash_migration.py`) — Promotes reviewed candidates (threshold + accept/reject) into a loader-compatible catalog with `migrations` + `migration_meta`.
 
 ### F5: `patch_plan` (Default ON — **pure dry-run, never mutates user Mod dirs**)
-- [x] `patch_plan_ini` (`tools/f5_patch.py`) — Zero-regex CST surgical patchers for all 5 games + hash migration + keybind VK/conflict adaptation (`normalize_keybinds_vk`, `remap_keybinds`) + optimization (`clean_analyse_options`, `prune_unused_missing_resources`, `link_shader_filter_index`, `fix_ib_drawindexed_clamp`) + non-destructive conflict disable.
+- [x] `patch_plan_ini` (`tools/f5_patch.py`) — Zero-regex CST surgical patchers for all 5 games + hash migration (with optional `migration_meta`: IB `part_map` remaps `match_first_index`/`match_index_count`; uncovered draw ranges force `requires_human_confirm`) + keybind VK/conflict adaptation (`normalize_keybinds_vk`, `remap_keybinds`) + optimization (`clean_analyse_options`, `prune_unused_missing_resources`, `link_shader_filter_index`, `fix_ib_drawindexed_clamp`) + non-destructive conflict disable.
 - [x] `patch_plan_texture` (`tools/f5_patch.py`) — Zero-recompression DX10 sRGB/Linear header patch + isolated `execute_in_staging` `texconv` transcoding + normal flip guard.
 - [x] `patch_plan_buffer` (`tools/f5_patch.py`) — Single-pass `Blend.buf` VG remap (`agremap_vg_remap`), `reorder_stride`, vertex color edit, EFMI 560 B ShapeKey `batchStart` edit.
 - [x] `patch_plan_mesh_blender` (`tools/f5_patch.py` + `blender_templates.py`) — Multi-version (`3.6`/`4.0`/`4.1+`) headless `-b` script templates (5 operations), AST no-timers deadlock guard, WWMI 4.2 ban, and multi-version safe Blender auto-selection.

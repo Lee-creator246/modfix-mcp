@@ -61,6 +61,10 @@ The three MCP tools belong to the on-demand F4 (`dump`) family: call
 3. **Promote** — `catalog_promote_migrations(candidates_path, min_confidence=0.85, accept_hashes,
    reject_hashes)` writes `<game>_migrations_<from>_to_<to>.json`, a normal catalog. Copy it into
    your external catalogs dir to make `hash_lookup_catalog` / diagnose use it.
+   Its `migration_meta` is used too: `hash_lookup_catalog` reports each hop's confidence/tier and
+   the IB `part_map`, and the diagnose playbook passes the part map to `patch_plan_ini`, which then
+   rewrites `match_first_index` / `match_index_count` next to the migrated `hash`. A draw range the
+   part map does not cover is left as is and the plan requires human confirmation.
 
 ### `resource_snapshot` (schema 1.0)
 

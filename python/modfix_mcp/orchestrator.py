@@ -414,6 +414,7 @@ def diagnose_and_plan_mod(
 
     # Hash catalog lookup
     outdated_hash_map: dict[str, str] = {}
+    outdated_meta: dict[str, dict[str, Any]] = {}
     unknown_hashes: list[str] = []
     verified_current_hashes: list[str] = []
     cycle_hashes: list[str] = []
@@ -429,6 +430,12 @@ def diagnose_and_plan_mod(
             st = m["status"]
             if st == "outdated" and m.get("new_hash"):
                 outdated_hash_map[m["old_hash"].lower()] = str(m["new_hash"]).lower()
+                if m.get("hop_meta"):
+                    outdated_meta[m["old_hash"].lower()] = {
+                        "part_map": m.get("part_map"),
+                        "source": "auto_candidate" if m.get("auto_unreviewed") else "catalog",
+                        "reviewed": not m.get("auto_unreviewed"),
+                    }
             elif st == "verified_current":
                 verified_current_hashes.append(m["old_hash"].lower())
             elif st == "cycle_error":
@@ -475,6 +482,7 @@ def diagnose_and_plan_mod(
         }
         if file_hash_map and "migrate_hashes" not in auto_ops:
             auto_ops.append("migrate_hashes")
+        file_migration_meta = {h: outdated_meta[h] for h in file_hash_map if h in outdated_meta}
 
         if auto_ops:
             cat = "hash_migration" if auto_ops == ["migrate_hashes"] else "ini_patch"
@@ -487,6 +495,7 @@ def diagnose_and_plan_mod(
                     operations=auto_ops,
                     hash_map=file_hash_map or None,
                     reserved_profile_path=reserved_profile_path,
+                    **({"migration_meta": file_migration_meta} if file_migration_meta else {}),
                 )
                 if plan["status"] == "ready":
                     staged_plans.append(
@@ -533,6 +542,7 @@ def diagnose_and_plan_mod(
                         "game_id": eff_game,
                         "operations": auto_ops,
                         **({"hash_map": file_hash_map} if file_hash_map else {}),
+                        **({"migration_meta": file_migration_meta} if file_migration_meta else {}),
                     },
                     "Generate dry-run CST patch plan once host blockers are cleared.",
                 )

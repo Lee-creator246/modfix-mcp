@@ -83,6 +83,79 @@ def _replace_shader_stage_filter_refs(code_part: str, old_fi: str, new_fi: str) 
     return pat.subn(rf"\g<1>\g<2>{new_fi}", code_part)
 
 
+_LEADING_INT_RE = re.compile(r"^(\s*)(\d+)(.*)$", re.DOTALL)
+
+
+def _migrate_draw_ranges(
+    doc: dict[str, Any],
+    raw_out: list[str],
+    migrated_by_line: dict[int, str],
+    migration_meta: dict[str, dict[str, Any]],
+) -> dict[str, Any]:
+    """Rewrite ``match_first_index`` / ``match_index_count`` in sections whose IB hash migrated.
+
+    Uses the migration's IB ``part_map``. A section value the map does not cover is reported
+    as unmapped and left unchanged, so the caller can ask a human to confirm.
+    """
+    lines = doc["lines"]
+    rewritten = 0
+    unmapped: list[dict[str, Any]] = []
+    for sec in doc["sections"]:
+        if sec.get("is_raw_shader_regex"):
+            continue
+        span = range(sec["start_line"] - 1, sec["end_line"])
+        olds = [migrated_by_line[i] for i in span if i in migrated_by_line]
+        maps = [
+            migration_meta.get(o, {}).get("part_map")
+            for o in olds
+            if migration_meta.get(o, {}).get("part_map")
+        ]
+        if not maps:
+            continue
+        part_map = maps[0]
+        fi_lines: list[tuple[int, int]] = []
+        ic_lines: list[tuple[int, int]] = []
+        for i in span:
+            ln = lines[i]
+            if ln["kind"] != "key_value":
+                continue
+            key_low = ln["key"].lower()
+            if key_low not in ("match_first_index", "match_index_count"):
+                continue
+            m = _LEADING_INT_RE.match(ln["value"])
+            if not m:
+                continue
+            (fi_lines if key_low == "match_first_index" else ic_lines).append((i, int(m.group(2))))
+        row: dict[str, int] | None = None
+        for i, val in fi_lines:
+            row = next((r for r in part_map if r["old_first_index"] == val), None)
+            if row is None:
+                unmapped.append({"section": sec["name"], "key": "match_first_index", "value": val})
+                continue
+            if row["new_first_index"] != val:
+                m = _LEADING_INT_RE.match(lines[i]["value"])
+                assert m is not None
+                raw_out[i] = rebuild_kv_line(
+                    lines[i], new_value=f"{m.group(1)}{row['new_first_index']}{m.group(3)}"
+                )
+                rewritten += 1
+        for i, val in ic_lines:
+            cand = row
+            if cand is None and not fi_lines:
+                hits = [r for r in part_map if r["old_index_count"] == val]
+                cand = hits[0] if len(hits) == 1 else None
+            if cand is None or cand["old_index_count"] != val:
+                unmapped.append({"section": sec["name"], "key": "match_index_count", "value": val})
+                continue
+            if cand["new_index_count"] != val:
+                m = _LEADING_INT_RE.match(lines[i]["value"])
+                assert m is not None
+                raw_out[i] = rebuild_kv_line(
+                    lines[i], new_value=f"{m.group(1)}{cand['new_index_count']}{m.group(3)}"
+                )
+                rewritten += 1
+    return {"rewritten": rewritten, "unmapped": unmapped}
+
 def _apply_cst_op(
     doc: dict[str, Any],
     op_name: str,
@@ -96,6 +169,8 @@ def _apply_cst_op(
     ini_dir: Path | None = None,
     companion_referenced_resources: list[str] | None = None,
     companion_resource_files: dict[str, dict[str, Any]] | None = None,
+    migration_meta: dict[str, dict[str, Any]] | None = None,
+    report: dict[str, Any] | None = None,
 ) -> tuple[str, str | None]:
     """Apply a single structural CST rewrite returning (new_text, change_description | None)."""
     lines = doc["lines"]
@@ -477,6 +552,7 @@ def _apply_cst_op(
     elif op_name == "migrate_hashes":
         norm_map = {str(k).lower(): str(v).lower() for k, v in (hash_map or {}).items()}
         migrated = 0
+        migrated_by_line: dict[int, str] = {}
         for i, ln in enumerate(lines):
             if ln["kind"] != "key_value":
                 continue
@@ -486,9 +562,34 @@ def _apply_cst_op(
             if cur_val in norm_map and norm_map[cur_val] != cur_val:
                 raw_out[i] = rebuild_kv_line(ln, new_value=norm_map[cur_val])
                 migrated += 1
+                migrated_by_line[i] = cur_val
         if migrated > 0:
             changed = True
             desc = f"Migrated {migrated} outdated hash value(s) via lossless CST"
+            norm_meta = {
+                str(k).lower(): v for k, v in (migration_meta or {}).items() if isinstance(v, dict)
+            }
+            if norm_meta:
+                ranges = _migrate_draw_ranges(doc, raw_out, migrated_by_line, norm_meta)
+                if ranges["rewritten"]:
+                    desc += f"; remapped {ranges['rewritten']} match_first_index/match_index_count value(s) via IB part_map"
+                if ranges["unmapped"]:
+                    desc += (
+                        f"; {len(ranges['unmapped'])} draw-range value(s) not covered by the "
+                        "IB part_map were left unchanged (human check required)"
+                    )
+                if report is not None:
+                    report["draw_ranges"] = ranges
+                auto = sorted(
+                    old_h
+                    for old_h in set(migrated_by_line.values())
+                    if norm_meta.get(old_h, {}).get("source") == "auto_candidate"
+                    and not norm_meta.get(old_h, {}).get("reviewed")
+                )
+                if auto:
+                    desc += f"; {len(auto)} migration(s) are auto-proposed and unreviewed"
+                    if report is not None:
+                        report["auto_unreviewed"] = auto
 
     elif op_name == "normalize_keybinds_vk":
         return rewrite_doc_normalize_keybinds_vk(doc)
@@ -718,6 +819,7 @@ def register(ctx: ModfixContext) -> None:
         keybind_map: dict[str, str] | None = None,
         reserved_profile_path: str | None = None,
         filter_index_map: dict[str, str] | None = None,
+        migration_meta: dict[str, dict[str, Any]] | None = None,
     ) -> dict[str, Any]:
         if cst_handle not in ctx.cst_cache:
             raise KeyError(f"Unknown cst_handle: {cst_handle}")
@@ -760,10 +862,13 @@ def register(ctx: ModfixContext) -> None:
                 continue
 
             cur_doc = parse_ini_cst(updated)
+            op_report: dict[str, Any] = {}
             updated, desc = _apply_cst_op(
                 cur_doc,
                 op_name,
                 hash_map=hash_map,
+                migration_meta=migration_meta,
+                report=op_report,
                 game_id=game_id,
                 rules_root=ctx.rules_root,
                 keybind_map=keybind_map,
@@ -777,16 +882,28 @@ def register(ctx: ModfixContext) -> None:
                 applied_descs.append(desc)
                 if op_name == "fix_ib_drawindexed_clamp":
                     requires_confirm = True
+            if op_report.get("draw_ranges", {}).get("unmapped"):
+                # The hash moved but a sub-mesh draw range could not be remapped: applying the
+                # plan blind could bind the override to the wrong part of the new mesh.
+                requires_confirm = True
 
         plan_id = f"plan_{uuid.uuid4().hex[:10]}"
-        sig_payload = {
+        sig_payload: dict[str, Any] = {
             "h": hash_map or {},
             "k": keybind_map or {},
             "f": filter_index_map or {},
         }
+        part_maps = {
+            str(k).lower(): v.get("part_map")
+            for k, v in (migration_meta or {}).items()
+            if isinstance(v, dict) and v.get("part_map")
+        }
+        if part_maps:
+            # Only part maps change the rewritten text; keep keys stable for callers without them.
+            sig_payload["m"] = part_maps
         map_sig = (
             hashlib.sha256(json.dumps(sig_payload, sort_keys=True).encode("utf-8")).hexdigest()[:8]
-            if (hash_map or keybind_map or filter_index_map)
+            if (hash_map or keybind_map or filter_index_map or part_maps)
             else ""
         )
         idem_key = f"ini:{game_id}:{'+'.join(sorted(operations))}:{rel_path}:{map_sig}"
@@ -1445,6 +1562,11 @@ def register(ctx: ModfixContext) -> None:
                     "keybind_map": {"type": "object", "additionalProperties": {"type": "string"}},
                     "reserved_profile_path": {"type": "string"},
                     "filter_index_map": {"type": "object", "additionalProperties": {"type": "string"}},
+                    "migration_meta": {
+                        "type": "object",
+                        "description": "Per old hash: hash_lookup_catalog match fields (part_map, source, reviewed) used by migrate_hashes to remap match_first_index/match_index_count.",
+                        "additionalProperties": {"type": "object"},
+                    },
                 },
             },
             destructive=False,
