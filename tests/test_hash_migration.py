@@ -481,3 +481,34 @@ def test_geometry_signature_without_layout_only_for_vb0(tmp_path: Path) -> None:
     assert "geometry" in res["b0000001"]["vb"]
     assert "geometry" not in res["b0000002"]["vb"]
     assert "geometry" not in res["b0000003"]["vb"]
+
+
+def _cand(old: str, new: str) -> dict:
+    return {
+        "old_hash": old,
+        "new_hash": new,
+        "resource_kind": "texture",
+        "confidence": 0.95,
+        "tier": "high",
+        "ambiguous": False,
+    }
+
+
+def test_promote_blocks_intra_step_chains() -> None:
+    doc = {
+        "kind": CANDIDATES_KIND,
+        "candidates": [
+            _cand("a0000001", "a0000002"),  # target is itself migrated in the same step
+            _cand("a0000002", "a0000003"),
+            _cand("b0000001", "b0000002"),  # 2-cycle: both ends blocked
+            _cand("b0000002", "b0000001"),
+            _cand("c0000001", "c0000002"),
+        ],
+    }
+    cat = promote_migration_candidates(doc)
+    assert cat["migrations"] == {"a0000002": "a0000003", "c0000001": "c0000002"}
+    assert set(cat["migration_meta"]) == set(cat["migrations"])
+    assert cat["provenance"]["intra_step_chains"] == ["a0000001", "b0000001", "b0000002"]
+    skipped = {s["old_hash"]: s["reason"] for s in cat["provenance"]["skipped"]}
+    assert skipped["a0000001"] == "intra_step_chain"
+    assert skipped["b0000002"] == "intra_step_chain"

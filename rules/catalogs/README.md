@@ -123,7 +123,9 @@ Candidate files are **never** read as truth: `hash_lookup_catalog` ignores docum
 Standard `migrations` plus `migration_meta[old_hash]` = `{new_hash, resource_kind, confidence, tier,
 source: "auto_candidate", reviewed, from_version, to_version, part_map?}` and a `provenance` block
 listing accepted/rejected/skipped hashes. Ambiguous candidates are skipped unless listed in
-`accept_hashes` (or `include_ambiguous=true`).
+`accept_hashes` (or `include_ambiguous=true`). An entry whose new hash is itself migrated in the
+same step (`a → b` plus `b → c`, or a cycle) is left out of `migrations` and `migration_meta`,
+listed in `provenance.intra_step_chains` and skipped with reason `intra_step_chain`.
 
 ### Limits
 

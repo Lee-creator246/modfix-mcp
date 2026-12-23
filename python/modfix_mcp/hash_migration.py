@@ -1051,9 +1051,14 @@ def promote_migration_candidates(
             entry["part_map"] = c["part_map"]
         meta[old_h] = entry
 
-    # Guard: a promoted new hash must not itself be an old hash being migrated elsewhere
-    # (would create an unintended chain inside one version step).
+    # Guard: a promoted new hash must not itself be an old hash being migrated elsewhere in the
+    # same version step (a -> b plus b -> c would resolve a to c). Such entries are reported and
+    # left out of ``migrations`` / ``migration_meta``; cycles drop every member.
     chained = sorted(o for o, n in migrations.items() if n in migrations)
+    for o in chained:
+        migrations.pop(o)
+        meta.pop(o)
+        skipped.append({"old_hash": o, "reason": "intra_step_chain"})
     return {
         "schema_version": SCHEMA_VERSION,
         "game_id": doc.get("game_id"),
