@@ -1,6 +1,6 @@
 # modfix-mcp Live Handoff Card (Antigravity ↔ Gemini)
 
-> **Updated**: 2026-12-22 | **Repo**: `modfix-mcp` (MIT Core, Rust + Python) | **Hard Cap**: `<= 4 KB` (full inventory: `docs/tool-inventory.md`).
+> **Updated**: 2026-12-23 | **Repo**: `modfix-mcp` (MIT Core, Rust + Python) | **Hard Cap**: `<= 4 KB` (full inventory: `docs/tool-inventory.md`).
 
 ## 1. Quick Start
 Read only `docs/handoff.md` at session start (`AGENTS.md` auto-loads; `GEMINI.md` points to it).
@@ -14,9 +14,9 @@ Read only `docs/handoff.md` at session start (`AGENTS.md` auto-loads; `GEMINI.md
 | **Product Status** | Real-World Hardened AI Mod Repair/Optimization/Keybind/3D-Viewer Engine v0.2 (`37/37` MCP tools + CLI) |
 | **Python / uv** | Python `3.14.9`, `uv` + `.venv` synced (`dev` + `native`/`maturin` + optional `Pillow` MIT-CMU) |
 | **Native Rust** | `rust_pyo3` active (`rustc 1.100.1`, `pyo3 0.27.2`, 6 crates, **0 warnings**) |
-| **Test Gate** | `70/70` pytest (both `rust_pyo3` & `python_fallback` parity), `0` ruff errors, `8/8` cargo tests |
-| **MCP Registry** | `37` registered / `33` default active (`dump` OFF); 5 game packs + 5 catalogs + `rules/keybinds/default_reserved.json` |
-| **CLI Commands** | `doctor`, `tools-check`, `serve`, `diagnose`, `repair`, `batch`, `rollback`, `harvest [--fast]`, `keybinds`, `optimize`, `render-preview`, `viewer` |
+| **Test Gate** | `158/158` pytest (both `rust_pyo3` & `python_fallback` parity), `0` ruff errors, `15/15` cargo tests; GitHub CI runs ubuntu + windows |
+| **MCP Registry** | `37` registered / `30` default active (`dump` OFF, incl. 3 hash-migration tools); counts live only in `scripts/ci_doctor_check.py`; 5 game packs + 5 catalogs + `rules/keybinds/default_reserved.json` |
+| **CLI Commands** | `doctor`, `tools-check`, `serve`, `diagnose`, `repair`, `batch`, `rollback [--force]`, `harvest [--fast]`, `keybinds`, `optimize`, `render-preview`, `viewer`, `migrate snapshot/propose/promote` |
 | **Real-World Validated** | Built & verified interactive WebGL2 Before/After 3D viewer across real EFMI/ZZMI/SRMI mods (external harvested catalogs kept outside git) |
 
 ## 3. Open Backlog
