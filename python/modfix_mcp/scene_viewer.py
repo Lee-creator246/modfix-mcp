@@ -14,6 +14,7 @@ from typing import Any
 
 from .dds_inspect import inspect_dds_header_fast
 from .native_bridge import parse_ini_cst
+from .text_codec import read_text_lenient
 
 try:
     from PIL import Image
@@ -540,7 +541,7 @@ def assemble_mod_scene(
         if re.search(r"lod[1-9]", p.stem, re.IGNORECASE):
             continue
         try:
-            src = p.read_bytes().decode("utf-8", errors="replace")
+            src = read_text_lenient(p)
         except OSError:
             continue
         doc = parse_ini_cst(src)

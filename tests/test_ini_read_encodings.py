@@ -79,3 +79,18 @@ def test_keybind_audit_reads_non_utf8_ini(tmp_path: Path, enc: str, word: str) -
     assert audit["ok"] is True
     sections = {k["section"] for k in audit["data"]["keybinds"]}
     assert f"Key{word}" in sections
+
+
+@pytest.mark.parametrize(("enc", "word"), ENCODINGS)
+def test_scene_assembly_reads_non_utf8_ini(tmp_path: Path, enc: str, word: str) -> None:
+    mod = tmp_path / "SceneMod"
+    _make_sample_mod(mod, ib_oob=False)
+    ini = mod / "mod.ini"
+    text = ini.read_text(encoding="utf-8").replace(
+        "[TextureOverrideBodyA]", f"; {word}\n[TextureOverrideBodyA{word}]"
+    )
+    ini.write_bytes(_encode_ini(text, enc))
+    ctx = ModfixContext(state_root=tmp_path / ".modfix")
+    scene = assemble_mod_scene(mod, "zzmi", ctx.rules_root)
+    assert scene["part_count"] == 1
+    assert scene["parts"][0]["section"] == f"TextureOverrideBodyA{word}"
