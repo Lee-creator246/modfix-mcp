@@ -352,9 +352,16 @@ def register(ctx: ModfixContext) -> None:
                 virtual[rel] = _sha_of(_resolve_within_root(mod_root, rel))
             return virtual[rel]
 
+        def _restored_later(i: int, rel: str) -> bool:
+            """True if an earlier op of this tx (later in reverse order) restores `rel` from the snapshot."""
+            return any(
+                g["rel_path"] == rel and not g.get("renamed_to") and _sha_of(snap_dir / rel) == g["before_sha256"]
+                for g in applied_files[i + 1 :]
+            )
+
         conflicts: list[dict[str, str]] = []
         blocking: list[dict[str, str]] = []
-        for f in applied_files:
+        for i, f in enumerate(applied_files):
             rel = f["rel_path"]
             if _resolve_within_root(mod_root, rel) is None:
                 blocking.append({"path": rel, "reason": "path_escapes_mod_root"})
@@ -377,6 +384,11 @@ def register(ctx: ModfixContext) -> None:
                         conflicts.append({"path": rel, "reason": "original_path_reoccupied"})
                 else:
                     if moved_sha != f["after_sha256"]:
+                        if not snap_ok and not _restored_later(i, rel):
+                            # The pre-rename bytes are not in the snapshot, so a forced rollback
+                            # could only move the edited file back, which is not a rollback.
+                            blocking.append({"path": renamed_to, "reason": "renamed_file_modified_no_snapshot"})
+                            continue
                         conflicts.append({"path": renamed_to, "reason": "modified_since_apply"})
                     if dest_sha is not None:
                         conflicts.append({"path": rel, "reason": "original_path_reoccupied"})
@@ -440,8 +452,18 @@ def register(ctx: ModfixContext) -> None:
                 if moved.exists():
                     if dest.exists():
                         _backup(dest, rel)
-                    dest.parent.mkdir(parents=True, exist_ok=True)
-                    os.replace(moved, dest)
+                    if _sha_of(moved) == f["after_sha256"]:
+                        dest.parent.mkdir(parents=True, exist_ok=True)
+                        os.replace(moved, dest)
+                    else:
+                        # The DISABLED_* file was edited after apply (force=true): keep the edit
+                        # in the backups and restore the original bytes, never the edited file.
+                        _backup(moved, renamed_to)
+                        if _sha_of(snap_dir / rel) == f["before_sha256"]:
+                            _restore_snapshot(dest, rel)
+                        elif dest.exists():
+                            dest.unlink()  # an earlier op of this tx restores it (checked in dry-run)
+                        moved.unlink()
                 elif _sha_of(dest) != f["before_sha256"]:
                     if dest.exists():
                         _backup(dest, rel)

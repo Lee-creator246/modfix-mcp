@@ -163,6 +163,62 @@ def test_rollback_of_rename_refuses_when_original_path_reoccupied(tmp_path: Path
     assert (mod / "DISABLED_mod.ini").exists()
 
 
+def test_forced_rollback_of_hand_edited_disabled_file_restores_snapshot(tmp_path: Path) -> None:
+    """Review case: DISABLED_mod.ini edited after the disable-rename, then force rollback.
+
+    The edited bytes must be backed up and mod.ini must come back as the snapshot
+    original, not as the hand-edited DISABLED_ file moved back.
+    """
+    ctx = ModfixContext(state_root=tmp_path / ".modfix")
+    original = b"[TextureOverrideA]\nhash = 1234abcd\n"
+    mod = _make_mod(tmp_path, "ModA", original)
+    h = ctx.invoke("ini_parse_cst", {"mod_root": str(mod), "entry_ini": "mod.ini"})["data"]["cst_handle"]
+    plan = ctx.invoke(
+        "patch_plan_ini",
+        {"cst_handle": h, "game_id": "gimi", "operations": ["disable_conflicting_mod"]},
+    )["data"]
+    tx = ctx.invoke("tx_apply_patch", {"plan_id": plan["plan_id"], "human_confirmed": True})["data"]
+    assert tx["status"] == "committed"
+
+    disabled = mod / "DISABLED_mod.ini"
+    hand_edited = original + b"; tweaked while disabled\n"
+    disabled.write_bytes(hand_edited)
+
+    refused = ctx.invoke("tx_rollback", {"tx_id": tx["tx_id"]})["data"]
+    assert refused["status"] == "rejected_modified_since_apply"
+    assert disabled.read_bytes() == hand_edited
+
+    rb = ctx.invoke("tx_rollback", {"tx_id": tx["tx_id"], "force": True})["data"]
+    assert rb["status"] == "rolled_back_with_overrides"
+    assert (mod / "mod.ini").read_bytes() == original
+    assert not disabled.exists()
+    assert len(rb["overwritten_backups"]) == 1
+    assert rb["overwritten_backups"][0]["path"] == "DISABLED_mod.ini"
+    assert Path(rb["overwritten_backups"][0]["backup"]).read_bytes() == hand_edited
+    assert rb["verified_sha256_match"] is False  # hand edits were overridden
+
+
+def test_forced_rollback_of_rename_backs_up_reoccupied_original_path(tmp_path: Path) -> None:
+    ctx = ModfixContext(state_root=tmp_path / ".modfix")
+    original = b"[TextureOverrideA]\nhash = 1234abcd\n"
+    mod = _make_mod(tmp_path, "ModA", original)
+    h = ctx.invoke("ini_parse_cst", {"mod_root": str(mod), "entry_ini": "mod.ini"})["data"]["cst_handle"]
+    plan = ctx.invoke(
+        "patch_plan_ini",
+        {"cst_handle": h, "game_id": "gimi", "operations": ["disable_conflicting_mod"]},
+    )["data"]
+    tx = ctx.invoke("tx_apply_patch", {"plan_id": plan["plan_id"], "human_confirmed": True})["data"]
+    new_ini = b"[TextureOverrideNew]\nhash = cafebabe\n"
+    (mod / "mod.ini").write_bytes(new_ini)
+
+    rb = ctx.invoke("tx_rollback", {"tx_id": tx["tx_id"], "force": True})["data"]
+    assert rb["status"] == "rolled_back_with_overrides"
+    assert (mod / "mod.ini").read_bytes() == original
+    assert not (mod / "DISABLED_mod.ini").exists()
+    assert [b["path"] for b in rb["overwritten_backups"]] == ["mod.ini"]
+    assert Path(rb["overwritten_backups"][0]["backup"]).read_bytes() == new_ini
+
+
 # 3. Disable-rename must not overwrite an existing DISABLED_ file ---------------------
 
 
@@ -254,3 +310,30 @@ def test_unencodable_edit_is_rejected_before_touching_disk(tmp_path: Path) -> No
     res = ctx.invoke("tx_apply_patch", {"plan_id": plan["plan_id"]})["data"]
     assert res["status"] == "rejected_text_encoding"
     assert ini.read_bytes() == GBK_INI
+
+
+def test_forced_rollback_refuses_edited_rename_without_snapshot(tmp_path: Path) -> None:
+    """A rename with no snapshot of its source cannot be force-restored; nothing may change."""
+    ctx = ModfixContext(state_root=tmp_path / ".modfix")
+    mod = _make_mod(tmp_path, "ModA", b"[TextureOverrideA]\nhash = 1234abcd\n")
+    ctx.plan_cache["plan_nosnap"] = {
+        "plan_id": "plan_nosnap",
+        "mod_root": str(mod),
+        "status": "ready",
+        "idempotency_key": "idem_nosnap",
+        "requires_human_confirm": False,
+        "precondition_hashes": {},
+        "operations": [
+            {"op": "rename_disable", "rel_path": "mod.ini", "rename_to": "DISABLED_mod.ini"}
+        ],
+    }
+    tx = ctx.invoke("tx_apply_patch", {"plan_id": "plan_nosnap"})["data"]
+    assert tx["status"] == "committed"
+    disabled = mod / "DISABLED_mod.ini"
+    disabled.write_bytes(b"edited\n")
+
+    rb = ctx.invoke("tx_rollback", {"tx_id": tx["tx_id"], "force": True})["data"]
+    assert rb["status"] == "rejected_cannot_restore"
+    assert {"path": "DISABLED_mod.ini", "reason": "renamed_file_modified_no_snapshot"} in rb["conflicts"]
+    assert disabled.read_bytes() == b"edited\n"
+    assert not (mod / "mod.ini").exists()
