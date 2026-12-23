@@ -12,6 +12,7 @@ from typing import TYPE_CHECKING, Any
 from ..contracts import ToolFamily
 from ..orchestrator import diagnose_and_plan_mod, diagnose_mods_batch
 from ..registry import ToolSpec
+from ..text_codec import decode_text_lenient
 
 if TYPE_CHECKING:
     from ..server import ModfixContext
@@ -193,7 +194,7 @@ def register(ctx: ModfixContext) -> None:
                 if _is_binary_or_encrypted_ini(raw):
                     drm_signals.append(f"{rel} (binary/obfuscated INI)")
                 else:
-                    txt = raw.decode("utf-8", errors="replace")
+                    txt, _enc = decode_text_lenient(raw)
                     ini_texts.append(txt)
                     txt_low = txt.lower()
                     for tag in intrusive_tags:

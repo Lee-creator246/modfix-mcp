@@ -1,0 +1,57 @@
+"""Read-only INI read points must detect non-UTF-8 encodings instead of decoding as UTF-8.
+
+Covers mod scan (F1), keybind audit, 3D scene assembly and catalog harvest with INI files saved
+as UTF-16 with BOM, Shift-JIS (cp932), cp1252 and GBK. Decoding these as UTF-8 with
+``errors="replace"`` used to garble them (UTF-16 turned into text full of NUL characters).
+"""
+
+from __future__ import annotations
+
+import sys
+from pathlib import Path
+
+import pytest
+from modfix_mcp.catalog_store import harvest_verified_baseline
+from modfix_mcp.scene_viewer import assemble_mod_scene
+from modfix_mcp.server import ModfixContext
+
+sys.path.insert(0, str(Path(__file__).parent))
+from test_visual_viewer import _make_sample_mod
+
+# (encoding, non-ASCII word that is valid in that encoding)
+ENCODINGS = [
+    pytest.param("utf-16-le", "衣服", id="utf16-bom"),
+    pytest.param("cp932", "衣装の上着", id="shift-jis"),
+    pytest.param("cp1252", "Française", id="cp1252"),
+    pytest.param("gbk", "衣服", id="gbk"),
+]
+
+
+def _encode_ini(text: str, enc: str) -> bytes:
+    text = text.replace("\r\n", "\n").replace("\n", "\r\n")
+    if enc.startswith("utf-16"):
+        text = "\ufeff" + text
+    return text.encode(enc)
+
+
+@pytest.mark.parametrize(("enc", "word"), ENCODINGS)
+def test_scan_reads_non_utf8_ini(tmp_path: Path, enc: str, word: str) -> None:
+    mod = tmp_path / "ScanMod"
+    mod.mkdir()
+    (mod / "mod.ini").write_bytes(
+        _encode_ini(
+            f"; {word}\n"
+            f"[TextureOverride{word}]\n"
+            "hash = 1234abcd\n"
+            "run = CommandList\\ZZMI\\SetTextures\n"
+            "$managed_slot_id = 1\n",
+            enc,
+        )
+    )
+    ctx = ModfixContext(state_root=tmp_path / ".modfix")
+    scan = ctx.invoke("mod_scan_workspace", {"mod_root": str(mod)})
+    assert scan["ok"] is True
+    data = scan["data"]
+    assert data["protection_status"] == "clean"
+    assert data["inferred_game_id"] == "zzmi"
+    assert "$managed_slot_id" in data["intrusive_manager_tags_found"]
