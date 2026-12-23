@@ -337,13 +337,9 @@ def build_resource_snapshot(
                 if hdr.get("topology"):
                     entry.setdefault("topology", hdr["topology"])
         elif ext in (".buf", ".ib", ".vb"):
-            if "content_crc32c" in entry:
-                continue
-            raw = p.read_bytes()
-            digests.append(hashlib.sha256(raw).hexdigest())
-            entry["byte_len"] = len(raw)
-            entry["content_crc32c"] = crc32c(raw)
-            entry["_raw"] = raw
+            # Only remember where the bytes are: they are read one hash at a time below, so the
+            # peak memory is one buffer instead of every unique buffer of the dump.
+            entry.setdefault("buf_path", p)
         elif ext == ".dds":
             if "content_crc32c" in entry:
                 continue
@@ -387,10 +383,15 @@ def build_resource_snapshot(
         }
         if "also_bound_as" in e:
             out["also_bound_as"] = sorted(e["also_bound_as"])
+        raw: bytes | None = None
+        if "buf_path" in e and "content_crc32c" not in e:
+            raw = e["buf_path"].read_bytes()
+            digests.append(hashlib.sha256(raw).hexdigest())
+            e["byte_len"] = len(raw)
+            e["content_crc32c"] = crc32c(raw)
         for k in ("byte_len", "content_crc32c", "topology", "texture"):
             if k in e:
                 out[k] = e[k]
-        raw = e.get("_raw")
         if e["kind"] == "ib":
             stride = _index_stride_from_format(e.get("format"))
             if stride is None and raw is not None:
@@ -417,6 +418,7 @@ def build_resource_snapshot(
                 if sig:
                     vb["geometry"] = sig
             out[e["kind"]] = vb
+        raw = None  # drop this buffer before the next one is read
         ctx = contexts.get(h)
         if ctx:
             out["contexts"] = sorted([a, s] for a, s in ctx)
