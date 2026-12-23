@@ -113,3 +113,21 @@ def test_catalog_harvest_reads_non_utf8_ini(tmp_path: Path, enc: str, word: str)
     cat = harvest_verified_baseline(str(tmp_path / "Mods"), "gimi", ignored_markers=[])
     rec = cat["verified_hashes"]["cafe1234"]
     assert rec["sections"] == [f"TextureOverride{word}"]
+
+
+@pytest.mark.parametrize(("enc", "word"), ENCODINGS)
+def test_conflict_audit_reads_non_utf8_ini(tmp_path: Path, enc: str, word: str) -> None:
+    mods_root = tmp_path / "Mods"
+    for name in ("ModA", "ModB"):
+        (mods_root / name).mkdir(parents=True)
+        (mods_root / name / "mod.ini").write_bytes(
+            _encode_ini(
+                f"; {word}\n[TextureOverride{name}{word}]\nhash = deadbeef\nmatch_first_index = 0\n",
+                enc,
+            )
+        )
+    ctx = ModfixContext(state_root=tmp_path / ".modfix")
+    audit = ctx.invoke("ini_audit_conflicts", {"mods_root": str(mods_root), "game_id": "gimi"})
+    assert audit["ok"] is True
+    collisions = audit["data"]["hash_collisions"]
+    assert sorted(collisions["deadbeef"]["files"]) == ["ModA/mod.ini", "ModB/mod.ini"]

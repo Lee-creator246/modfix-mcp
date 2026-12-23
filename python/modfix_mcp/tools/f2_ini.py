@@ -12,7 +12,7 @@ from ..contracts import ToolFamily
 from ..keybind_engine import audit_mod_keybinds
 from ..native_bridge import parse_ini_cst, render_ini_cst
 from ..registry import ToolSpec
-from ..text_codec import decode_text_bytes
+from ..text_codec import decode_text_bytes, read_text_lenient
 
 if TYPE_CHECKING:
     from ..server import ModfixContext
@@ -57,7 +57,7 @@ def _collect_companion_symbols(
         if any(m.lower() in rel.lower() for m in markers):
             continue
         try:
-            src = p.read_bytes().decode("utf-8", errors="replace")
+            src = read_text_lenient(p)
         except OSError:
             continue
         cdoc = parse_ini_cst(src)
@@ -797,7 +797,7 @@ def register(ctx: ModfixContext) -> None:
             active_ini_per_dir.setdefault(parent_rel, []).append(p.name)
             nrmm_grp = _nrmm_group_and_mod(rel_parts)
 
-            txt = p.read_bytes().decode("utf-8", errors="replace")
+            txt = read_text_lenient(p)
             doc = parse_ini_cst(txt)
             syms = doc.get("symbols", {})
             for h_entry in syms.get("hashes", []):
