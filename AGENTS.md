@@ -1,27 +1,18 @@
-# AGENTS.md — modfix-mcp Development Rules
+# AGENTS.md — modfix-mcp Rules
 
-## Scope & Engineering Standards
+- **Docs**: follow `docs/architecture.md` + `docs/mcp-contracts.md`.
+- **MIT core** (Rust crates + Python package): never copy, link or vendor GPL-3.0 (`XXMI`, `ProjectBunny`, `Wuwa_Mod_Fixer`, `Nahida Desktop`), AGPL-3.0 (`WojuFixer`) or CC BY-NC-ND 4.0 (`Petrascyll`, `Gi-FaceFix`) code; call copyleft/proprietary tools only via process/MCP bridges.
 
-- **Architecture Reference**: Always follow `docs/architecture.md` and `docs/mcp-contracts.md`.
-- **License Hygiene (MIT Core)**:
-  - `modfix-mcp` core (Rust crates + Python package) is strictly **MIT**.
-  - Never copy, link, or vendor GPL-3.0 (`XXMI`, `ProjectBunny`, `Wuwa_Mod_Fixer`, `Nahida Desktop`), AGPL-3.0 (`WojuFixer`), or CC BY-NC-ND 4.0 (`Petrascyll`, `Gi-FaceFix`) source code into this repo.
-  - External copyleft/proprietary tools must only be invoked through process/MCP protocol bridges.
+## Hard Invariants (NEVER violate)
+1. **No regex rewrite of 3DMigoto INI**: lossless CST (`modfix-cst`) keeps BOM, line endings, inline `;`, `Pool.t[0]`, `.123` floats, raw `ShaderRegex.*`. Never build `tree-sitter-migoto` as WASM.
+2. **Read/write split**: only `tx_apply_patch` / `tx_rollback` mutate user files; `patch_plan_*` = pure dry-run.
+3. **Response budget**: no multi-MB logs/dumps/INI inline; save to `.modfix/sessions/<sid>/evidence/`, return `evidence_id` + summary ≤ 16 KB.
+4. **Idempotent, no delete**: track `before_sha256`/`after_sha256` + `idempotency_key`; rename conflicting mods to `DISABLED_*` in Staging, never delete; never trust external CLI exit codes alone (`Endfield-Mod-Repair` exit 4 may write partially).
+5. **Host managers & DRM**: don't touch `.JASM_*`, `nhd.json`, `_emm_notes.json`, `EFMI-MCP`, `DISABLED*` unless asked; abort `unsupported_drm_protected` on encrypted/machine-locked/custom-DLL mods.
+6. **Truthful verification**: static checks set `static_verified = true`, `render_verified = false`.
+7. **BC6H**: no `texture2ddecoder`; use `rusty_dds` / `bcn-decode` / `DirectXTex`.
+8. **Verify before done or push**: `.\scripts\verify.ps1` (`-Full` or `-RebuildNative` after `crates/` / `native_bridge.py` edits), not `pytest -v`.
+9. **Context hygiene**: read `docs/handoff.md` first, other `docs/` only on demand; `git status --short` before writing when alternating Antigravity/Gemini.
 
-## Hard Invariants (NEVER Violate)
-
-1. **No Regex Rewriting of 3DMigoto INI**: Use lossless CST (`modfix-cst`) preserving BOM, line endings, inline `;`, `Pool.t[0]` brackets, `.123` floats, and raw `ShaderRegex.*` blocks. Never compile `tree-sitter-migoto` to WASM.
-2. **Read/Write Split**: Only `tx_apply_patch` and `tx_rollback` may mutate user files. Every `patch_plan_*` tool MUST be pure dry-run.
-3. **Response Budget**: Never return raw multi-MB logs, dumps, or INI texts inline. Persist to `.modfix/sessions/<sid>/evidence/` and return `evidence_id` + summary within 16 KB.
-4. **Idempotency & No Destructive Delete**: Track `before_sha256` / `after_sha256` + `idempotency_key`. Never delete conflicting mods physically (rename to `DISABLED_*` inside Staging). Never trust external CLI exit codes alone (e.g., `Endfield-Mod-Repair` exit code `4` may still write partial changes).
-5. **Respect Host Managers & DRM Boundary**: Never touch `.JASM_*`, `nhd.json`, `_emm_notes.json`, `EFMI-MCP`, or `DISABLED*` unless explicitly requested. Abort with `unsupported_drm_protected` on encrypted/machine-locked/custom-DLL mods.
-6. **Truthful Verification**: Static validation sets `static_verified = true`, `render_verified = false`.
-7. **No `texture2ddecoder` for BC6H**: Use `rusty_dds` / `bcn-decode` / `DirectXTex`.
-8. **Verification Before Completion**: Run `.\scripts\verify.ps1` (`-Full` or `-RebuildNative` after `crates/` or `native_bridge.py` edits) instead of verbose `pytest -v`.
-9. **Context & Hybrid Hygiene**: Read `docs/handoff.md` first (load `docs/architecture.md`, `docs/mcp-contracts.md`, or `docs/tool-inventory.md` only on demand). Check `git status --short` before writing when alternating between Antigravity and Gemini.
-
-## Commit Messages
-
-- Format: `<type>(<scope>): <中文说明>`, e.g. `fix(f6): 强制回滚时备份手改内容`. Types: `feat` / `fix` / `docs` / `test` / `ci` / `build` / `refactor` / `style` / `chore`; scope is optional (`f6`, `hash`, `verify`, ...).
-- One focused change per commit so any commit can be reverted alone; put the why in the body when it is not obvious.
-- Run `.\scripts\verify.ps1` before pushing. Never force-push `main`.
+## Commits
+`<type>(<scope>): <中文说明>` (e.g. `fix(f6): 强制回滚时备份手改内容`); type feat/fix/docs/test/ci/build/refactor/style/chore, scope optional. One revertable change per commit, why in the body. Never force-push `main`.
