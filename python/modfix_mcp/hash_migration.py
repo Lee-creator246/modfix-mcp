@@ -26,6 +26,7 @@ import json
 import math
 import re
 import struct
+from collections.abc import Iterable
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
@@ -98,12 +99,29 @@ def classify_slot(slot: str, ext: str) -> str | None:
     return None
 
 
-def _parse_txt_header(text: str) -> dict[str, Any]:
-    """Parse the ``key: value`` header and ``element[i]`` input layout of a FrameAnalysis .txt."""
+# A FrameAnalysis .txt header is a few dozen lines; the data rows after it can run to 100 MB.
+_TXT_HEADER_MAX_LINES = 512
+
+
+def _read_txt_header(path: Path) -> dict[str, Any]:
+    """Stream only the header of a FrameAnalysis .txt (stops at the first data row)."""
+    with path.open("r", encoding="utf-8", errors="replace") as fh:
+        return _parse_txt_header(fh)
+
+
+def _parse_txt_header(source: str | Iterable[str]) -> dict[str, Any]:
+    """Parse the ``key: value`` header and ``element[i]`` input layout of a FrameAnalysis .txt.
+
+    ``source`` is the text or any iterable of lines (e.g. an open file, read lazily); parsing
+    stops at the first data row or after ``_TXT_HEADER_MAX_LINES`` lines.
+    """
+    lines = source.splitlines() if isinstance(source, str) else source
     header: dict[str, Any] = {}
     elements: list[dict[str, Any]] = []
     cur: dict[str, Any] | None = None
-    for raw in text.splitlines():
+    for n, raw in enumerate(lines):
+        if n >= _TXT_HEADER_MAX_LINES:
+            break
         line = raw.strip()
         if not line:
             continue
@@ -300,7 +318,7 @@ def build_resource_snapshot(
 
         ext = meta["ext"]
         if ext == ".txt":
-            hdr = _parse_txt_header(p.read_text(encoding="utf-8", errors="replace"))
+            hdr = _read_txt_header(p)
             if kind == "ib":
                 if "index count" in hdr:
                     entry["parts"].add((hdr.get("first index", 0), hdr["index count"]))

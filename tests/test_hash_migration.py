@@ -14,6 +14,7 @@ import pytest
 from modfix_mcp.hash_migration import (
     CANDIDATES_KIND,
     _guess_index_stride,
+    _parse_txt_header,
     build_resource_snapshot,
     collect_referenced_hashes,
     parse_dump_filename,
@@ -450,3 +451,20 @@ def test_identical_bytes_without_context_is_ambiguous(tmp_path: Path) -> None:
     c = _by_old(propose_hash_migrations(old_snap, new_snap))["c0000009"]
     assert c["ambiguous"] is True
     assert c["tier"] != "exact" and c["confidence"] < 0.85
+
+
+def test_txt_header_is_streamed_and_stops_at_first_data_row() -> None:
+    # VB .txt files run to 10-100 MB; only the header may be read.
+    def lines():
+        yield "stride: 40\n"
+        yield "vertex count: 3\n"
+        yield from _VB_LAYOUT.splitlines()
+        yield "vb0[0]+000 POSITION: 0, 0, 0\n"
+        raise AssertionError("read past the header")
+
+    hdr = _parse_txt_header(lines())
+    assert hdr["stride"] == 40 and hdr["vertex count"] == 3
+    assert hdr["elements"][0]["semanticname"] == "POSITION"
+    # A header-less file is cut off after a bounded number of lines.
+    hdr = _parse_txt_header(f"junk line {i}" for i in range(10**7))
+    assert hdr == {}
