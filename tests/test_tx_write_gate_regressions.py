@@ -337,3 +337,29 @@ def test_forced_rollback_refuses_edited_rename_without_snapshot(tmp_path: Path) 
     assert {"path": "DISABLED_mod.ini", "reason": "renamed_file_modified_no_snapshot"} in rb["conflicts"]
     assert disabled.read_bytes() == b"edited\n"
     assert not (mod / "mod.ini").exists()
+
+
+def test_cli_rollback_force_flag(tmp_path: Path, capsys) -> None:
+    import json
+
+    from modfix_mcp.cli import main as cli_main
+
+    state = tmp_path / ".modfix"
+    ctx = ModfixContext(state_root=state)
+    original = EFMI_INI.encode()
+    mod = _make_mod(tmp_path, "ModA", original)
+    ini = mod / "mod.ini"
+    plan = _plan_efmi_fix(ctx, mod)
+    tx = ctx.invoke("tx_apply_patch", {"plan_id": plan["plan_id"]})["data"]
+    hand_edited = ini.read_bytes() + b"; my manual tweak\r\n"
+    ini.write_bytes(hand_edited)
+
+    assert cli_main(["rollback", tx["tx_id"], "--state-root", str(state)]) == 1
+    assert json.loads(capsys.readouterr().out)["status"] == "rejected_modified_since_apply"
+    assert ini.read_bytes() == hand_edited
+
+    assert cli_main(["rollback", tx["tx_id"], "--state-root", str(state), "--force"]) == 0
+    out = json.loads(capsys.readouterr().out)
+    assert out["status"] == "rolled_back_with_overrides"
+    assert ini.read_bytes() == original
+    assert Path(out["overwritten_backups"][0]["backup"]).read_bytes() == hand_edited

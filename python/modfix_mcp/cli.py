@@ -182,12 +182,13 @@ def cmd_batch(args: argparse.Namespace) -> int:
 
 def cmd_rollback(args: argparse.Namespace) -> int:
     ctx = ModfixContext(state_root=args.state_root)
-    res = ctx.invoke("tx_rollback", {"tx_id": args.tx_id})
+    res = ctx.invoke("tx_rollback", {"tx_id": args.tx_id, "force": args.force})
     if not res["ok"]:
         _print_json(res)
         return 1
     _print_json(res["data"])
-    return 0
+    # A refused rollback changed nothing; exit non-zero so scripts notice.
+    return 1 if str(res["data"].get("status", "")).startswith("rejected") else 0
 
 
 def cmd_harvest(args: argparse.Namespace) -> int:
@@ -419,6 +420,11 @@ def main(argv: list[str] | None = None) -> int:
     p_rb = sub.add_parser("rollback", help="Atomically rollback a committed transaction by tx_id")
     p_rb.add_argument("tx_id")
     p_rb.add_argument("--state-root", type=Path, default=None)
+    p_rb.add_argument(
+        "--force",
+        action="store_true",
+        help="Roll back even if files were edited after the tx; edited contents are backed up first",
+    )
 
     p_harv = sub.add_parser("harvest", help="Harvest verified working Mod(s) into a declarative baseline catalog JSON")
     p_harv.add_argument("source_dir")
