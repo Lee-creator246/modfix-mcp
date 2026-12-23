@@ -31,7 +31,6 @@ if (-not (Test-Path $PythonExe)) {
 }
 
 $pyCode = @'
-import json
 import os
 import pathlib
 import re
@@ -104,29 +103,15 @@ if r.returncode != 0:
 else:
     print("[PASS] ruff (0 errors)")
 
-# 3. Doctor + stray .modfix guard
-modfix_existed = (repo / ".modfix").exists()
-r = run([uv, "run", "--no-sync", "modfix-mcp", "doctor"])
+# 3. Doctor invariants (tool counts, rule packs, stray .modfix guard).
+#    Single source of truth: scripts/ci_doctor_check.py (also run by GitHub CI).
+r = run([uv, "run", "--no-sync", "python", "scripts/ci_doctor_check.py"])
+out = (r.stdout + "\n" + r.stderr).strip()
 if r.returncode != 0:
-    print("[FAIL] doctor")
-    print((r.stdout + "\n" + r.stderr).strip()[-1000:])
+    print(out[-1000:] if out else "[FAIL] doctor invariant check")
     failures.append("doctor")
 else:
-    try:
-        info = json.loads(r.stdout)
-        backend = info.get("native_bridge", {}).get("backend")
-        total = info.get("registered_tools_total")
-        active = info.get("default_active_tools")
-        packs = len(info.get("game_rule_packs", []))
-        stray_created = (not modfix_existed) and (repo / ".modfix").exists()
-        if total != 34 or active != 30 or packs != 5 or stray_created:
-            print(f"[FAIL] doctor invariant: backend={backend} tools={total}/{active} packs={packs} stray_modfix={stray_created}")
-            failures.append("doctor")
-        else:
-            print(f"[PASS] doctor (backend={backend}, tools={total}/{active}, rules={packs}, no stray .modfix)")
-    except Exception as exc:
-        print(f"[FAIL] doctor invalid JSON: {exc}")
-        failures.append("doctor")
+    print(next((ln.strip() for ln in reversed(r.stdout.splitlines()) if ln.strip()), "[PASS] doctor"))
 
 # 4. Optional Python-fallback parity check
 if do_parity:

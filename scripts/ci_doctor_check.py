@@ -1,7 +1,11 @@
-"""Cross-platform doctor invariant gate (same checks as scripts/verify.ps1 step 3).
+"""Cross-platform doctor invariant gate.
 
 Runs ``modfix-mcp doctor`` and fails if the registered tool counts, rule packs or
 native backend drift, or if doctor leaves a stray ``.modfix`` directory behind.
+
+This file is the single source of truth for the expected counts: both GitHub CI
+and ``scripts/verify.ps1`` (step 3) call it. When a change adds, removes or moves
+an MCP tool between families, update the constants below and nothing else.
 
 Usage: python scripts/ci_doctor_check.py [--expect-backend rust_pyo3|python_fallback]
 """
@@ -36,7 +40,11 @@ def main() -> int:
         print(f"[FAIL] doctor exited {proc.returncode}\n{proc.stdout}\n{proc.stderr}")
         return 1
 
-    info = json.loads(proc.stdout)
+    try:
+        info = json.loads(proc.stdout)
+    except json.JSONDecodeError as exc:
+        print(f"[FAIL] doctor printed invalid JSON: {exc}\n{proc.stdout[-1000:]}")
+        return 1
     backend = info.get("native_bridge", {}).get("backend")
     total = info.get("registered_tools_total")
     active = info.get("default_active_tools")
