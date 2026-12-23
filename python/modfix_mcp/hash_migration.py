@@ -780,20 +780,19 @@ def propose_hash_migrations(
     unchanged = sorted(h for h in old_res if h in new_res)
     unchanged_set = set(unchanged)
 
-    def _by_kind(
-        res: dict[str, dict[str, Any]], restrict: set[str] | None
-    ) -> dict[str, dict[str, dict[str, Any]]]:
+    def _by_kind(res: dict[str, dict[str, Any]]) -> dict[str, dict[str, dict[str, Any]]]:
         out: dict[str, dict[str, dict[str, Any]]] = {}
         for h, r in res.items():
             if h in unchanged_set:
                 continue
-            if restrict is not None and h not in restrict:
-                continue
             out.setdefault(r["kind"], {})[h] = r
         return out
 
-    old_kinds = _by_kind(old_res, focus if (focus_only and focus) else None)
-    new_kinds = _by_kind(new_res, None)
+    # Matching always runs on the full snapshots: IB matches are the draw-context anchors of
+    # VBs/textures, and unfocused resources are real competitors for the same new hashes.
+    # ``focus_only`` only restricts what is reported (see below).
+    old_kinds = _by_kind(old_res)
+    new_kinds = _by_kind(new_res)
 
     candidates: list[dict[str, Any]] = []
     matched_old: set[str] = set()
@@ -820,6 +819,10 @@ def propose_hash_migrations(
     candidates.sort(key=lambda c: (-c["confidence"], c["resource_kind"], c["old_hash"]))
     unmatched_old = sorted(h for k in old_kinds.values() for h in k if h not in matched_old)
     unmatched_new = sorted(h for k in new_kinds.values() for h in k if h not in matched_new)
+    filtered_at_output = bool(focus_only and focus)
+    if filtered_at_output:
+        candidates = [c for c in candidates if c["old_hash"] in focus]
+        unmatched_old = [h for h in unmatched_old if h in focus]
 
     tiers: dict[str, int] = {}
     for c in candidates:
@@ -838,6 +841,7 @@ def propose_hash_migrations(
             "min_score": min_score,
             "tier_thresholds": {"high": TIER_HIGH, "medium": TIER_MEDIUM},
             "ambiguous_margin": AMBIGUOUS_MARGIN,
+            "focus_only": filtered_at_output,
         },
         "provenance": {
             "old_snapshot": {

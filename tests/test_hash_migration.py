@@ -396,3 +396,20 @@ def test_snapshot_small_r16_ib_without_txt_header(tmp_path: Path) -> None:
     assert ib["index_stride"] == 2
     assert ib["index_count"] == 600
     assert ib["vertex_range"] == 200
+
+
+def test_focus_only_keeps_ib_anchors_for_draw_context(tmp_path: Path) -> None:
+    # A texture-only Mod focuses on texture hashes; the IBs those textures are drawn with must
+    # still be matched, otherwise the draw-context anchor vanishes and confidence collapses.
+    old, new = _make_dumps(tmp_path)
+    full = _by_old(propose_hash_migrations(old, new, focus_hashes=["c0000001"]))["c0000001"]
+    doc = propose_hash_migrations(old, new, focus_hashes=["c0000001"], focus_only=True)
+    focused = _by_old(doc)
+    assert set(focused) == {"c0000001"}  # output stays restricted to the focus
+    c = focused["c0000001"]
+    assert c["new_hash"] == "f0000001"
+    assert c["evidence"]["draw_context"] == 1.0
+    assert (c["confidence"], c["tier"]) == (full["confidence"], full["tier"])
+    assert c["tier"] == "high"
+    assert doc["unmatched_old"] == []
+    assert doc["summary"]["candidate_count"] == 1
