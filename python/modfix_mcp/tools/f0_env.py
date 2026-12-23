@@ -11,6 +11,7 @@ from typing import TYPE_CHECKING, Any
 from ..contracts import ToolFamily
 from ..native_bridge import parse_ini_cst
 from ..registry import ToolSpec
+from ..text_codec import read_text_lenient
 
 if TYPE_CHECKING:
     from ..server import ModfixContext
@@ -68,7 +69,7 @@ def _probe_d3dx_ini_cst(d3dx_path: Path) -> dict[str, Any]:
     if not d3dx_path.exists():
         return {"present": False}
 
-    src = d3dx_path.read_bytes().decode("utf-8", errors="replace")
+    src = read_text_lenient(d3dx_path)
     doc = parse_ini_cst(src)
     has_exclude_disabled = False
     force_cpu_affinity_on = False

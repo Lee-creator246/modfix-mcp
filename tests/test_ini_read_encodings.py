@@ -131,3 +131,21 @@ def test_conflict_audit_reads_non_utf8_ini(tmp_path: Path, enc: str, word: str) 
     assert audit["ok"] is True
     collisions = audit["data"]["hash_collisions"]
     assert sorted(collisions["deadbeef"]["files"]) == ["ModA/mod.ini", "ModB/mod.ini"]
+
+
+@pytest.mark.parametrize(("enc", "word"), ENCODINGS)
+def test_env_probe_reads_non_utf8_d3dx_ini(tmp_path: Path, enc: str, word: str) -> None:
+    loader = tmp_path / "WWMI"
+    loader.mkdir()
+    (loader / "d3dx.ini").write_bytes(
+        _encode_ini(
+            f"; {word}\n[Loader]\ndelay = 300\n[Include]\nexclude_recursive = DISABLED*\n",
+            enc,
+        )
+    )
+    ctx = ModfixContext(state_root=tmp_path / ".modfix")
+    res = ctx.invoke("env_probe_host", {"game_id": "wwmi", "loader_root": str(loader)})
+    assert res["ok"] is True
+    flags = res["data"]["d3dx_flags"]
+    assert flags["has_exclude_disabled"] is True
+    assert flags["loader_delay_ms"] == 300
