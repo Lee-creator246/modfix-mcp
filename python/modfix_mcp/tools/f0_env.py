@@ -8,6 +8,7 @@ import platform
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
+from .. import env_rules
 from ..contracts import ToolFamily
 from ..native_bridge import parse_ini_cst
 from ..registry import ToolSpec
@@ -16,7 +17,8 @@ from ..text_codec import read_text_lenient
 if TYPE_CHECKING:
     from ..server import ModfixContext
 
-SINGLETON_LIB_PATTERNS = ("orfix.ini", "orfixapi.ini", "rabbitfx", "texfx", "efmittl", "slotfix")
+# Legacy fallback; the declarative list lives in rules/managers/env_rules.json (singleton_libs).
+SINGLETON_LIB_PATTERNS = env_rules.LEGACY_SINGLETON_PATTERNS
 STALE_GAME_DIR_FILES = ("d3d11.dll", "dxgi.dll", "d3dx.ini", "nvapi64.dll")
 
 
@@ -76,6 +78,10 @@ def _probe_d3dx_ini_cst(d3dx_path: Path) -> dict[str, Any]:
     hunting_enabled = False
     debug_logging_on = False
     loader_delay_ms: int | None = None
+    show_warnings: str | None = None
+    show_warnings_section: str | None = None
+    log_level: str | None = None
+    log_level_section: str | None = None
 
     for ln in doc["lines"]:
         if ln["kind"] != "key_value":
@@ -92,6 +98,12 @@ def _probe_d3dx_ini_cst(d3dx_path: Path) -> dict[str, Any]:
             hunting_enabled = True
         elif k in ("calls", "debug", "debug_locks") and v in ("1", "true", "on"):
             debug_logging_on = True
+        elif k == "show_warnings" and show_warnings is None:
+            show_warnings = ln["value"].strip()
+            show_warnings_section = ln.get("section")
+        elif k == "log_level" and log_level is None:
+            log_level = ln["value"].strip()
+            log_level_section = ln.get("section")
         elif k == "delay" and sec_low == "loader":
             try:
                 loader_delay_ms = int(v.split()[0])
@@ -105,6 +117,10 @@ def _probe_d3dx_ini_cst(d3dx_path: Path) -> dict[str, Any]:
         "hunting_enabled": hunting_enabled,
         "debug_logging_on": debug_logging_on,
         "loader_delay_ms": loader_delay_ms,
+        "show_warnings": show_warnings,
+        "show_warnings_section": show_warnings_section,
+        "log_level": log_level,
+        "log_level_section": log_level_section,
     }
 
 
@@ -121,7 +137,9 @@ def register(ctx: ModfixContext) -> None:
         enable_families: list[str] | None = None,
         disable_families: list[str] | None = None,
     ) -> dict[str, Any]:
-        return ctx.registry.scope(enable_families=enable_families, disable_families=disable_families)
+        return ctx.registry.scope(
+            enable_families=enable_families, disable_families=disable_families
+        )
 
     def evidence_query(
         evidence_id: str,
@@ -157,11 +175,14 @@ def register(ctx: ModfixContext) -> None:
 
         warnings: list[dict[str, str]] = []
         unknowns: list[str] = []
+        rules = env_rules.load_env_rules(ctx.rules_root)
 
         if primary_gpu_vendor == "unknown":
             unknowns.append("gpu_vendor (could not determine display adapter from host)")
         if game_id.lower() == "gimi":
-            unknowns.append("gi_dcr_enabled (verify Dynamic Character Resolution is OFF in Genshin Graphics settings)")
+            unknowns.append(
+                "gi_dcr_enabled (verify Dynamic Character Resolution is OFF in Genshin Graphics settings)"
+            )
             warnings.append(
                 {
                     "code": "GIMI_DCR_CHECK_REQUIRED",
@@ -183,6 +204,7 @@ def register(ctx: ModfixContext) -> None:
                         "message": "d3dx.ini has calls/debug logging enabled; d3d11_log.txt may grow >100MB and degrade FPS.",
                     }
                 )
+            warnings.extend(env_rules.d3dx_silent_log_warnings(d3dx_flags, rules["d3dx_expected"]))
             delay_ms = d3dx_flags.get("loader_delay_ms")
             if game_id.lower() == "wwmi" and delay_ms is not None and delay_ms < 500:
                 warnings.append(
@@ -218,6 +240,7 @@ def register(ctx: ModfixContext) -> None:
         mods_root: str,
         game_exe_dir: str | None = None,
         loader_root: str | None = None,
+        include_foreign_content: bool = True,
     ) -> dict[str, Any]:
         stale_game_dlls: list[str] = []
         if game_exe_dir and Path(game_exe_dir).exists():
@@ -227,20 +250,35 @@ def register(ctx: ModfixContext) -> None:
                     stale_game_dlls.append(str(gd / fname))
 
         markers = _load_ignored_markers(ctx.rules_root)
-        duplicates: dict[str, list[str]] = {}
+        rules = env_rules.load_env_rules(ctx.rules_root)
+        foreign_rules = rules["foreign_content"]
         mods_p = Path(mods_root)
+        tree: env_rules.ModsTree | None = None
         if mods_p.exists():
-            for p in sorted(mods_p.rglob("*.ini")):
-                rel_parts = p.relative_to(mods_p).parts
-                rel_posix = p.relative_to(mods_p).as_posix()
-                if any(part.upper().startswith("DISABLED") for part in rel_parts):
-                    continue
-                if any(m.lower() in rel_posix.lower() for m in markers):
-                    continue
-                low_name = p.name.lower()
-                for key in SINGLETON_LIB_PATTERNS:
-                    if key in low_name:
-                        duplicates.setdefault(key, []).append(str(p))
+            exclude = [Path(p) for p in (game_exe_dir, loader_root) if p]
+            tree = env_rules.walk_mods_root(
+                mods_p,
+                markers,
+                list(foreign_rules["never_descend_dirs"]),
+                list(foreign_rules["script_extensions"]),
+                exclude_abs=exclude,
+            )
+        singleton_violations, singleton_findings = env_rules.audit_singletons(
+            tree, rules["singleton_libs"], game_id, loader_root
+        )
+        foreign = (
+            env_rules.audit_foreign_content(
+                tree,
+                foreign_rules,
+                game_id,
+                freeze_allowed=env_rules.mods_root_is_loader_mods(mods_p, loader_root),
+            )
+            if include_foreign_content
+            else {"findings": [], "counts": {}, "truncated": False, "freeze_mod_writes": False}
+        )
+        core_compat = env_rules.audit_core_compat(
+            tree, rules["core_compat_checks"], game_id, mods_p, loader_root
+        )
 
         core_libs_present: list[str] = []
         if loader_root and Path(loader_root).exists():
@@ -248,17 +286,28 @@ def register(ctx: ModfixContext) -> None:
             if core_dir.exists():
                 core_libs_present = [p.name for p in sorted(core_dir.rglob("*.ini"))]
 
-        singleton_violations = {
-            k: v
-            for k, v in duplicates.items()
-            if (k in ("orfix.ini", "orfixapi.ini") and len(v) >= 1) or len(v) > 1
-        }
+        freeze_reasons: list[str] = []
+        if stale_game_dlls:
+            freeze_reasons.append("stale_game_dir_dlls")
+        if singleton_violations:
+            freeze_reasons.append("singleton_violations")
+        if foreign.get("freeze_mod_writes"):
+            freeze_reasons.append("foreign_proxy_dll_in_mods")
+        core_compat_warnings = [c for c in core_compat if c.get("status") == "missing"]
         return {
             "game_id": game_id,
+            "rules_source": rules["source"],
             "stale_game_dir_dlls": stale_game_dlls,
             "core_libs_present": core_libs_present,
             "singleton_violations": singleton_violations,
-            "freeze_mod_writes": bool(stale_game_dlls or singleton_violations),
+            "singleton_findings": singleton_findings,
+            "foreign_content": foreign["findings"],
+            "foreign_content_counts": foreign["counts"],
+            "foreign_content_truncated": foreign["truncated"],
+            "core_compat_checks": core_compat,
+            "core_compat_warnings": core_compat_warnings,
+            "freeze_reasons": freeze_reasons,
+            "freeze_mod_writes": bool(freeze_reasons),
         }
 
     ctx.registry.register(
@@ -302,7 +351,10 @@ def register(ctx: ModfixContext) -> None:
         ToolSpec(
             name="env_probe_host",
             family=ToolFamily.ENV,
-            description="Inspect host OS/GPU/Proton, CST-parsed loader d3dx.ini flags, and pre-flight runtime environment.",
+            description=(
+                "Inspect host OS/GPU/Proton, CST-parsed loader d3dx.ini flags (incl. show_warnings/log_level "
+                "silent-log check), and pre-flight runtime environment."
+            ),
             input_schema={
                 "type": "object",
                 "required": ["game_id", "loader_root"],
@@ -320,7 +372,12 @@ def register(ctx: ModfixContext) -> None:
         ToolSpec(
             name="env_audit_core_libs",
             family=ToolFamily.ENV,
-            description="Audit stale game-dir injector files and duplicate global singleton libraries (ORFix/RabbitFX/TexFx/EFMITTL/SlotFix).",
+            description=(
+                "Read-only audit: stale game-dir injector files, duplicate/builtin-shadowing global singleton "
+                "libraries (ORFix/RabbitFX/TexFx/TTL/SlotFix/KatFX/NeonRookieFX, rules/managers/env_rules.json), "
+                "foreign content in Mods (proxy DLLs, ZML plugins, source repos, tool folders) and Core compat "
+                "checks (EFMI main.ini OutlineZero guard)."
+            ),
             input_schema={
                 "type": "object",
                 "required": ["game_id", "mods_root"],
@@ -329,6 +386,7 @@ def register(ctx: ModfixContext) -> None:
                     "mods_root": {"type": "string"},
                     "game_exe_dir": {"type": "string"},
                     "loader_root": {"type": "string"},
+                    "include_foreign_content": {"type": "boolean", "default": True},
                 },
             },
             destructive=False,
