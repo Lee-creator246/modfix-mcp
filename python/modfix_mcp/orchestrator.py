@@ -325,8 +325,30 @@ def diagnose_and_plan_mod(
                     f"Duplicate global singleton libs detected: {list(core_audit['singleton_violations'].keys())}",
                     None,
                     None,
-                    "Global libraries (ORFix/RabbitFX/TexFx/EFMITTL/SlotFix) must exist once in XXMI Core, not duplicated in Mods/.",
+                    "Global libraries (ORFix/RabbitFX/TexFx/EFMITTL/TTL/SlotFix/KatFX/NeonRookieFX) must exist once "
+                    "in XXMI Core, not duplicated in Mods/.",
                 )
+            for fc in core_audit.get("foreign_content", []):
+                if fc.get("freeze_mod_writes"):
+                    add_step(
+                        "P0_BLOCKER",
+                        "host_env",
+                        "manual_host_action",
+                        f"Foreign {fc['category']} in Mods: {fc['rel_path']}",
+                        None,
+                        None,
+                        fc["suggestion"],
+                    )
+        for cw in core_audit.get("core_compat_warnings", []):
+            add_step(
+                "P4_MANUAL",
+                "host_env",
+                "manual_host_action",
+                f"Core compat [{cw['code']}]: {cw['message']}",
+                None,
+                None,
+                cw.get("suggestion") or "",
+            )
 
     if scan.get("non_idempotent_artifacts"):
         add_step(
@@ -950,6 +972,10 @@ def diagnose_and_plan_mod(
         "diagnostics_summary": {
             "ini_error_count": sum(1 for d in ini_diagnostics if d.get("severity") in ("error", "critical")),
             "ini_warning_count": sum(1 for d in ini_diagnostics if d.get("severity") == "warning"),
+            "rule_id_counts": {
+                rid: sum(1 for d in ini_diagnostics if d.get("rule_id") == rid)
+                for rid in sorted({d.get("rule_id") for d in ini_diagnostics if d.get("rule_id")})
+            },
             "hashes_total": len(all_hashes),
             "hashes_verified_current": len(verified_current_hashes),
             "hashes_outdated": len(outdated_hash_map),
