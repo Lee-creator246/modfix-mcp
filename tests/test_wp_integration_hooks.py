@@ -176,3 +176,24 @@ def test_structure_hooks_candidates_scan_and_namespace(tmp_path: Path) -> None:
     )["data"]
     assert plan["status"] == "ready"
     assert "+namespace = batchfix\\" in plan["unified_diff"]
+
+
+def test_batch_audit_hash_risk_classes_and_duplicate_copies(tmp_path: Path) -> None:
+    mods = tmp_path / "Mods"
+    shared = "namespace = fake\\{n}\n[TextureOverrideBody]\nhash = 29122995\nmatch_index_count = 13692\n"
+    for rel in ("_MANAGED_/group_1/SkinA", "_MANAGED_/group_1/SkinB", "_MANAGED_/group_2/OtherChar"):
+        d = mods / rel
+        d.mkdir(parents=True)
+        (d / "mod.ini").write_text(shared.format(n=d.name), encoding="utf-8")
+    for name in ("HUDControl_v1.0", "HUDControl_v1.3"):
+        d = mods / name
+        d.mkdir(parents=True)
+        (d / "plugin.ini").write_text(f"namespace = fake\\{name.replace('.', '_')}\n[Present]\n", encoding="utf-8")
+
+    ctx = _ctx(tmp_path)
+    data = ctx.invoke("mod_batch_audit", {"mods_root": str(mods), "game_id": "efmi"})["data"]
+    coll = data["hash_collisions"]["29122995"]
+    assert coll["risk_class"] == "co_deploy_risk"
+    assert data["hash_risk_summary"]["by_class"]["co_deploy_risk"] >= 1
+    assert data["duplicate_copies"]
+    assert "HUDControl" in json.dumps(data["duplicate_copies"])

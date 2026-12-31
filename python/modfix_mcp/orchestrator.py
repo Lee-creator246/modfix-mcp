@@ -11,8 +11,10 @@ from datetime import UTC, datetime
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
+from .hash_risk import mod_collision_risk
 from .keybind_engine import _extract_doc_key_sections, audit_key_sections
 from .keybind_policy import REMAPPABLE_RULE_IDS
+from .plugin_dedup import find_duplicate_copies, summarize_duplicate_copies
 from .shader_registry import (
     annotate_conflicts_with_registry,
     load_shader_registry,
@@ -1062,10 +1064,12 @@ def diagnose_mods_batch(
             for h, info in collisions.items()
             if any(f.lower().startswith(prefix) for f in info.get("files", []))
         ]
+        mod_risk = mod_collision_risk(collisions, mod_coll)
         verdict = rep["verdict"]
         if core_audit.get("freeze_mod_writes") and verdict not in ("blocked_drm", "healthy"):
             verdict = "host_frozen"
-        elif mod_coll and verdict == "healthy":
+        elif mod_risk["actionable_hashes"] and verdict == "healthy":
+            # Same-group NRMM variants, shared components and default-off gated overrides stay healthy.
             verdict = "needs_human_confirm"
 
         verdict_counts[verdict] = verdict_counts.get(verdict, 0) + 1
@@ -1079,9 +1083,15 @@ def diagnose_mods_batch(
                 "step_count": len(rep["playbook_steps"]),
                 "conflict_count": len(mod_coll),
                 "colliding_hashes": mod_coll,
+                "collision_risk_classes": mod_risk["risk_classes"],
                 "top_issue": top_action,
             }
         )
+
+    try:
+        duplicate_copies = summarize_duplicate_copies(find_duplicate_copies(mods_p, rules_root=ctx.rules_root))
+    except OSError as exc:
+        duplicate_copies = {"error": f"duplicate_copies_unavailable: {exc}"}
 
     return {
         "mods_root": str(mods_p),
@@ -1091,6 +1101,8 @@ def diagnose_mods_batch(
         "core_lib_audit": core_audit,
         "hash_collision_count": conflict_rep.get("hash_collision_count", 0),
         "hash_collisions": collisions,
+        "hash_risk_summary": conflict_rep.get("hash_risk_summary"),
+        "duplicate_copies": duplicate_copies,
         "mod_count": len(mod_summaries),
         "verdict_counts": verdict_counts,
         "mods": mod_summaries,

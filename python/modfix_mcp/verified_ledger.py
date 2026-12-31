@@ -38,6 +38,7 @@ from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
 from . import __version__ as _PKG_VERSION
+from .hash_risk import mod_collision_risk
 
 if TYPE_CHECKING:
     from .server import ModfixContext
@@ -529,7 +530,10 @@ def run_ledger_batch_audit(
             entry = new_entry
 
         class_counts[audit_state] = class_counts.get(audit_state, 0) + 1
-        verdict = apply_batch_overrides(base_verdict, freeze=freeze_core, colliding=bool(mod_coll))
+        mod_risk = mod_collision_risk(collisions, mod_coll)
+        verdict = apply_batch_overrides(
+            base_verdict, freeze=freeze_core, colliding=bool(mod_risk["actionable_hashes"])
+        )
         all_codes = sorted(set(codes) | ({"HASH_COLLISION"} if mod_coll else set()))
         status = status_for(verdict, has_err)
         verdict_counts[verdict] = verdict_counts.get(verdict, 0) + 1
@@ -592,6 +596,7 @@ def run_ledger_batch_audit(
         "core_lib_audit": core_audit,
         "hash_collision_count": conflict_rep.get("hash_collision_count", 0),
         "hash_collisions": collisions,
+        "hash_risk_summary": conflict_rep.get("hash_risk_summary"),
         "mod_count": len(mods_out),
         "verdict_counts": verdict_counts,
         "batch_summary": summary,

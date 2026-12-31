@@ -10,6 +10,7 @@ from typing import TYPE_CHECKING, Any
 
 from ..contracts import ToolFamily
 from ..efmi_rules import lint_merged_skeleton_section
+from ..hash_risk import attach_hash_risk
 from ..keybind_engine import audit_mod_keybinds
 from ..native_bridge import parse_ini_cst, render_ini_cst
 from ..nrmm_guard import lint_against_managed_backup
@@ -926,12 +927,15 @@ def register(ctx: ModfixContext) -> None:
                     "entries": conflicting,
                 }
 
+        # Pass 8: classify each collision (same NRMM group / co-deploy risk / shared component / gated).
+        hash_risk_summary = attach_hash_risk(collisions, mods_root=root, all_hash_entries=hash_entries)
         multi_ini_dirs = {d: fs for d, fs in active_ini_per_dir.items() if len(fs) > 1}
         return {
             "mods_root": str(root.resolve()),
             "game_id": game_id,
             "hash_collision_count": len(collisions),
             "hash_collisions": collisions,
+            "hash_risk_summary": hash_risk_summary,
             "shader_filter_index_conflict_count": len(shader_fi_conflicts),
             "shader_filter_index_conflicts": shader_fi_conflicts,
             "priority_layered_hashes": priority_layered,

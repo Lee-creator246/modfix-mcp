@@ -123,6 +123,8 @@ def test_default_batch_unchanged_and_writes_no_ledger(tmp_path: Path) -> None:
         "core_lib_audit",
         "hash_collision_count",
         "hash_collisions",
+        "hash_risk_summary",  # Pass 8 risk classes (shared-hash audit)
+        "duplicate_copies",  # duplicate mod/plugin copies
         "mod_count",
         "verdict_counts",
         "mods",
@@ -135,6 +137,7 @@ def test_default_batch_unchanged_and_writes_no_ledger(tmp_path: Path) -> None:
         "step_count",
         "conflict_count",
         "colliding_hashes",
+        "collision_risk_classes",
         "top_issue",
     }
     assert not (state / LEDGER_FILENAME).exists()
