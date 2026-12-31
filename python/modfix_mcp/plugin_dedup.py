@@ -83,27 +83,13 @@ _VER_FIELD_RE = re.compile(
     r"\bversion\b\s*[:=：]?\s*v?(\d+(?:\.\d+){0,3})" + _STAB + r"(?![0-9])", re.IGNORECASE
 )
 _STABILITY_RANK = {"alpha": 0, "beta": 1, "preview": 2, "pre": 2, "test": 2, "rc": 3, "": 4}
-_COPY_TOKENS = frozenset(
-    {
-        "copy",
-        "副本",
-        "复制",
-        "拷贝",
-        "old",
-        "new",
-        "backup",
-        "bak",
-        "latest",
-        "final",
-        "fixed",
-        "fix",
-        "update",
-        "updated",
-        "disabled",
-        "main",
-        "master",
-    }
-)
+# Only real copy markers are stripped from names. Words such as fix/main/new/old/update/final
+# and plain numbers stay: "Main Menu" vs "Menu", "Outfit 2" vs "Outfit 3" or ordinal prefixes
+# like "01_" / "02_" (common in NRMM groups) name different mods, not versions of one.
+_COPY_TOKENS = frozenset({"copy", "副本", "复制", "拷贝", "backup", "bak", "disabled"})
+_CJK_COPY_SUFFIX_RE = re.compile(r"(?:副本|复制|拷贝)\s*(?:\(\s*\d+\s*\))?\s*$")
+# Name-only groups whose shared core is shorter than this stay "undecided" (low confidence).
+_MIN_DECIDABLE_NAME_CORE = 5
 _TOKEN_SPLIT_RE = re.compile(r"[^0-9a-z\u3040-\u30ff\u4e00-\u9fff\uac00-\ud7af]+")
 
 
@@ -210,7 +196,12 @@ def gamebanana_ids_in_name(name: str) -> set[str]:
 
 
 def normalise_mod_name(name: str) -> str:
-    """Name with DISABLED prefix, version tokens, GB ids, copy markers and punctuation removed."""
+    """Name with DISABLED prefix, version tokens, GB ids, copy markers and punctuation removed.
+
+    Conservative on purpose: only tokens that look like versions (``v1.3``, ``1.4.9``,
+    ``ver2``) and copy markers (``(1)``, ``copy``, ``副本``, ``backup``) are dropped. Other
+    numbers and words are kept, so ``Outfit 2`` / ``Outfit 3`` or ``01_X`` / ``02_X`` differ.
+    """
     s = re.sub(r"^disabled[\s_\-]*", "", name.strip(), flags=re.IGNORECASE)
     stem = PurePosixPath(s).stem if PurePosixPath(s).suffix.lower() in ARCHIVE_EXTS else s
     stem = _GB_URL_RE.sub(" ", stem)
@@ -218,8 +209,18 @@ def normalise_mod_name(name: str) -> str:
     stem = _VER_PREFIXED_RE.sub(" ", stem)
     stem = _VER_DOTTED_RE.sub(" ", stem)
     stem = re.sub(r"\(\s*\d+\s*\)", " ", stem)
+    stem = _CJK_COPY_SUFFIX_RE.sub(" ", stem)
     tokens = [t for t in _TOKEN_SPLIT_RE.split(stem.lower()) if t]
-    kept = [t for t in tokens if t not in _COPY_TOKENS and not t.isdigit()]
+    kept: list[str] = []
+    prev_copy = False
+    for t in tokens:
+        if t in _COPY_TOKENS:
+            prev_copy = True
+            continue
+        if prev_copy and t.isdigit():  # "Copy 2" (copy counter, not part of the name)
+            continue
+        prev_copy = False
+        kept.append(t)
     return "".join(kept)
 
 
@@ -577,7 +578,14 @@ def _version_groups(
             "members": member_info,
         }
         missing = [u.label for u in distinct if ver(u) is None]
-        if missing:
+        if key_kind == "normalised_name" and len(key_val) < _MIN_DECIDABLE_NAME_CORE:
+            # Too little shared name to be sure these are versions of one mod.
+            group.update(
+                confidence="low",
+                decision="undecided",
+                undecided_reason="name_only_short_core",
+            )
+        elif missing:
             group.update(
                 decision="undecided",
                 undecided_reason="version_missing",

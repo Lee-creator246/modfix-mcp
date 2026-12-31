@@ -295,3 +295,65 @@ def test_version_ordering_and_name_normalisation() -> None:
 def test_missing_root_raises(tmp_path: Path) -> None:
     with pytest.raises(FileNotFoundError):
         find_duplicate_copies(tmp_path / "nope")
+
+
+# --------------------------------------------------------------- review fix: conservative names
+
+
+@pytest.mark.parametrize(
+    ("a", "b"),
+    [
+        ("FakeOutfit 2", "FakeOutfit 3"),
+        ("FakeHair_Fix", "FakeHair"),
+        ("Main FakeMenu", "FakeMenu"),
+        ("01_FakeJK制服", "02_FakeJK制服"),
+        ("Update FakePack", "FakePack"),
+        ("FakeHair New", "FakeHair Old"),
+        ("FakeSkin Final", "FakeSkin"),
+    ],
+)
+def test_name_normalisation_keeps_meaningful_numbers_and_words(a: str, b: str) -> None:
+    assert normalise_mod_name(a) != normalise_mod_name(b)
+
+
+@pytest.mark.parametrize(
+    ("a", "b"),
+    [
+        ("FakeHUD_v1.0", "FakeHUD v1.3"),
+        ("FakeHUD ver2", "FakeHUD_v3"),
+        ("FakeHUD (1)", "FakeHUD"),
+        ("FakeHUD - Copy", "FakeHUD"),
+        ("FakeHUD - Copy (2)", "FakeHUD"),
+        ("FakeHUD - 副本", "FakeHUD"),
+        ("FakeHUD backup", "FakeHUD"),
+        ("01_FakeJK v1.0", "01_FakeJK v1.2"),
+    ],
+)
+def test_name_normalisation_still_strips_versions_and_copy_markers(a: str, b: str) -> None:
+    assert normalise_mod_name(a) == normalise_mod_name(b)
+
+
+def test_ordinal_prefixed_outfits_not_versioned_against_each_other(tmp_path: Path) -> None:
+    mods = tmp_path / "Mods"
+    _write(mods / "01_FakeOutfit v1.0", _mod(ini=INI_A + "; jk\n"))
+    _write(mods / "02_FakeOutfit v1.2", _mod(ini=INI_A + "; dress\n"))
+    _write(mods / "FakeMenu v1.0", _mod(ini=INI_A + "; menu\n"))
+    _write(mods / "Main FakeMenu v2.0", _mod(ini=INI_A + "; main menu\n"))
+    _write(mods / "FakeOutfit 2 v1.0", _mod(ini=INI_A + "; o2\n"))
+    _write(mods / "FakeOutfit 3 v1.1", _mod(ini=INI_A + "; o3\n"))
+    rep = find_duplicate_copies(mods)
+    assert rep["version_group_count"] == 0
+    assert rep["reclaimable_bytes"] == 0
+
+
+def test_short_name_only_core_is_low_confidence_undecided(tmp_path: Path) -> None:
+    mods = tmp_path / "Mods"
+    _write(mods / "Abc v1.0", _mod(ini=INI_A + "; 1\n"))
+    _write(mods / "Abc v1.1", _mod(ini=INI_A + "; 2\n"))
+    rep = find_duplicate_copies(mods)
+    g = rep["version_groups"][0]
+    assert g["group_key"] == {"by": "normalised_name", "value": "abc"}
+    assert g["confidence"] == "low"
+    assert g["decision"] == "undecided"
+    assert g["undecided_reason"] == "name_only_short_core"
+    assert "keep" not in g and rep["reclaimable_bytes"] == 0
