@@ -41,7 +41,7 @@
 - [x] `catalog_promote_migrations` (`tools/f4_dump.py` + `hash_migration.py`) — Promotes reviewed candidates (threshold + accept/reject) into a loader-compatible catalog with `migrations` + `migration_meta`.
 
 ### F5: `patch_plan` (Default ON — **pure dry-run, never mutates user Mod dirs**)
-- [x] `patch_plan_ini` (`tools/f5_patch.py`) — Zero-regex CST surgical patchers for all 5 games + hash migration (with optional `migration_meta`: IB `part_map` remaps `match_first_index`/`match_index_count`; uncovered draw ranges force `requires_human_confirm`) + keybind VK/conflict adaptation (`normalize_keybinds_vk`, `remap_keybinds`) + optimization (`clean_analyse_options`, `prune_unused_missing_resources`, `link_shader_filter_index`, `fix_ib_drawindexed_clamp`) + non-destructive conflict disable.
+- [x] `patch_plan_ini` (`tools/f5_patch.py`) — Zero-regex CST surgical patchers for all 5 games + hash migration (with optional `migration_meta`: IB `part_map` remaps `match_first_index`/`match_index_count`; uncovered draw ranges force `requires_human_confirm`) + keybind VK/conflict adaptation (`normalize_keybinds_vk`, `remap_keybinds`) + optimization (`clean_analyse_options`, `prune_unused_missing_resources`, `link_shader_filter_index`, `fix_ib_drawindexed_clamp`) + non-destructive conflict disable + 2026-12-31 repair-record ops (`fix_efmi_merged_skeleton_buffer`, registry `link_shader_filter_index`, `apply_known_hotfix`, `restore_nrmm_overrule`, `inject_namespace`; see `docs/mcp-contracts.md` §5).
 - [x] `patch_plan_texture` (`tools/f5_patch.py`) — Zero-recompression DX10 sRGB/Linear header patch + isolated `execute_in_staging` `texconv` transcoding + normal flip guard.
 - [x] `patch_plan_buffer` (`tools/f5_patch.py`) — Single-pass `Blend.buf` VG remap (`agremap_vg_remap`), `reorder_stride`, vertex color edit, EFMI 560 B ShapeKey `batchStart` edit.
 - [x] `patch_plan_mesh_blender` (`tools/f5_patch.py` + `blender_templates.py`) — Multi-version (`3.6`/`4.0`/`4.1+`) headless `-b` script templates (5 operations), AST no-timers deadlock guard, WWMI 4.2 ban, and multi-version safe Blender auto-selection.
@@ -62,10 +62,10 @@
 ---
 
 ## 2. Core Module & CLI Map
-- **Python (`python/modfix_mcp/`)**: `contracts.py`, `server.py`, `evidence.py`, `registry.py`, `native_bridge.py`, `cst_engine.py`, `keybind_engine.py`, `dds_inspect.py`, `binary_inspect.py`, `shader_inspect.py`, `blender_templates.py`, `orchestrator.py`, `catalog_store.py`, `external_tools.py`, `render_preview.py`, `render_judgment.py`, `scene_viewer.py`, `cli.py`, `tools/f0_env.py`..`f7_verify.py`.
+- **Python (`python/modfix_mcp/`)**: `contracts.py`, `server.py`, `evidence.py`, `registry.py`, `native_bridge.py`, `cst_engine.py`, `keybind_engine.py`, `dds_inspect.py`, `binary_inspect.py`, `shader_inspect.py`, `blender_templates.py`, `orchestrator.py`, `catalog_store.py`, `external_tools.py`, `render_preview.py`, `render_judgment.py`, `scene_viewer.py`, `cli.py`, `tools/f0_env.py`..`f7_verify.py`, plus repair-record modules `efmi_rules.py`, `shader_registry.py`, `keybind_policy.py`, `structure_audit.py`, `env_rules.py`, `verified_ledger.py`, `nrmm_guard.py`, `plugin_dedup.py`, `hash_risk.py`.
 - **CLI Commands (`modfix-mcp`)**: `doctor`, `tools-check`, `serve`, `diagnose`, `repair [--apply --confirm]`, `batch`, `rollback`, `harvest [--fast]`, `keybinds [--auto-adapt --apply]`, `optimize [--clamp-ib --apply]`, `render-preview`, `viewer [--after-root --output]`, `migrate snapshot|propose|promote [--output]`.
 - **Rust (`crates/`)**: `modfix-core`, `modfix-cst`, `modfix-binary`, `modfix-dds`, `modfix-tx` (full atomic apply + `rollback_patch_atomic` + revert-on-error), `modfix-py` (`pyo3 0.27.2`).
-- **Declarative Rules (`rules/`)**: `games/{gimi,srmi,zzmi,wwmi,efmi}.json`, `catalogs/{gimi,srmi,zzmi,wwmi,efmi}.json`, `keybinds/default_reserved.json`, `managers/known_markers.json`.
+- **Declarative Rules (`rules/`)**: `games/{gimi,srmi,zzmi,wwmi,efmi}.json`, `catalogs/{gimi,srmi,zzmi,wwmi,efmi}.json`, `keybinds/default_reserved.json` (v2 red lines + 4-layer pool), `managers/{known_markers,env_rules}.json`, `shader_registry/efmi.json`.
 
 ## 3. Configured Local MCP Clients (`scripts/setup_mcp_clients.ps1`)
 Command: `<repo-root>\.venv\Scripts\modfix-mcp.exe serve --state-root <repo-root>\.modfix`
