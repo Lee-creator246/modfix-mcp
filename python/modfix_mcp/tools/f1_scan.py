@@ -13,6 +13,7 @@ from ..contracts import ToolFamily
 from ..orchestrator import diagnose_and_plan_mod, diagnose_mods_batch
 from ..registry import ToolSpec
 from ..text_codec import decode_text_lenient
+from ..verified_ledger import run_ledger_batch_audit
 
 if TYPE_CHECKING:
     from ..server import ModfixContext
@@ -330,7 +331,24 @@ def register(ctx: ModfixContext) -> None:
         catalog_path: str | None = None,
         patch_release_utc: str | None = None,
         cooldown_hours: float = 24.0,
+        incremental: bool = False,
+        force: bool = False,
     ) -> dict[str, Any]:
+        if incremental or force:
+            # Ledger mode: skip unchanged verified mods (unless force), record verdicts in
+            # <state_root>/verified_mods_ledger.json and add an OK/WARN/CRIT delta summary.
+            return run_ledger_batch_audit(
+                ctx,
+                mods_root=mods_root,
+                game_id=game_id,
+                gpu_vendor=gpu_vendor,
+                loader_root=loader_root,
+                game_exe_dir=game_exe_dir,
+                catalog_path=catalog_path,
+                patch_release_utc=patch_release_utc,
+                cooldown_hours=cooldown_hours,
+                force=force,
+            )
         return diagnose_mods_batch(
             ctx,
             mods_root=mods_root,
@@ -408,7 +426,13 @@ def register(ctx: ModfixContext) -> None:
         ToolSpec(
             name="mod_batch_audit",
             family=ToolFamily.SCAN,
-            description="Batch-audit an entire Mods/ tree into per-mod verdicts, global cross-mod hash collisions, and host freeze checks.",
+            description=(
+                "Batch-audit an entire Mods/ tree into per-mod verdicts, global cross-mod hash collisions, and host freeze checks. "
+                "Optional incremental=true skips mods whose active INIs (path+size+mtime) are unchanged since they were last "
+                "verified (no error-level findings), and adds an OK/WARN/CRIT summary with deltas vs the previous run; "
+                "force=true re-audits every mod. Read-only on user mods: the only write is the tool's own "
+                "verified_mods_ledger.json under the .modfix state root (never inside Mods/)."
+            ),
             input_schema={
                 "type": "object",
                 "required": ["mods_root"],
@@ -421,6 +445,8 @@ def register(ctx: ModfixContext) -> None:
                     "catalog_path": {"type": "string"},
                     "patch_release_utc": {"type": "string"},
                     "cooldown_hours": {"type": "number", "default": 24.0},
+                    "incremental": {"type": "boolean", "default": False},
+                    "force": {"type": "boolean", "default": False},
                 },
             },
             destructive=False,

@@ -165,6 +165,23 @@ def cmd_repair(args: argparse.Namespace) -> int:
 
 def cmd_batch(args: argparse.Namespace) -> int:
     ctx = ModfixContext(state_root=args.state_root)
+    if getattr(args, "incremental", False) or getattr(args, "force", False):
+        from .verified_ledger import run_ledger_batch_audit
+
+        report = run_ledger_batch_audit(
+            ctx,
+            mods_root=args.mods_root,
+            game_id=args.game,
+            gpu_vendor=args.gpu,
+            loader_root=args.loader_root,
+            game_exe_dir=args.game_exe_dir,
+            catalog_path=args.catalog,
+            patch_release_utc=args.patch_release_utc,
+            cooldown_hours=args.cooldown_hours,
+            force=args.force,
+        )
+        _print_json(report)
+        return 0
     report = diagnose_mods_batch(
         ctx,
         mods_root=args.mods_root,
@@ -518,6 +535,16 @@ def main(argv: list[str] | None = None) -> int:
     p_batch.add_argument("--patch-release-utc", default=None)
     p_batch.add_argument("--cooldown-hours", type=float, default=24.0)
     p_batch.add_argument("--state-root", type=Path, default=None)
+    p_batch.add_argument(
+        "--incremental",
+        action="store_true",
+        help="Skip mods whose active INIs are unchanged since last verified (ledger in <state-root>)",
+    )
+    p_batch.add_argument(
+        "--force",
+        action="store_true",
+        help="Re-audit every mod and refresh the verified-mods ledger",
+    )
 
     p_rb = sub.add_parser("rollback", help="Atomically rollback a committed transaction by tx_id")
     p_rb.add_argument("tx_id")
