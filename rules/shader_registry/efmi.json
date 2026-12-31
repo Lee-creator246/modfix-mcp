@@ -1,0 +1,51 @@
+{
+  "schema_version": 1,
+  "game_id": "efmi",
+  "source": "user_registry_2026-12-31",
+  "description": "Authoritative EFMI ShaderOverride filter_index registry (canonical filter_index -> shader hashes). filter_index values are exact strings (decimals such as 1718.62 / 2300.2 are legal) and are compared numerically only via Decimal. allow_duplicate_hash = overrule only suppresses 3DMigoto's duplicate-hash warning; it does NOT stop filter_index values from overwriting each other, so collisions are resolved by a linker-style remap to these canonical values.",
+  "canonical": {
+    "200": ["f11c7e1dbf876a69"],
+    "201": ["303f45d5266d0369", "7b3a141f99cd9b39", "f3b955247775c7bf"],
+    "202": ["1479b2b594b9c91a", "c6e55aaa8f4b3218", "5869b530fc5ca4cf", "837329f2db1a1aa7"],
+    "203": ["784f11ae11c97112", "0742626cbcda30ed", "1041f0408b0e4fc3"],
+    "204": ["bbc56f5c4a535c8e"],
+    "1393921": ["f3926abc95fa801a"],
+    "1393922": ["6ad403320174e5dc"],
+    "1393924": ["41dcbdf93d054261"],
+    "1718.1": ["c0f7a88e2f1ea53a"],
+    "1718.4": ["816908364e93e433"],
+    "1718.6": ["2f079737a005dcf6"],
+    "1718.62": ["30befd796291e549"],
+    "2300.2": ["784e51029d4eee9c"],
+    "2300.3": ["75576a00d3d97fdf"],
+    "210": ["dacf89ab9a0ec6d6"],
+    "240": ["19c279d21b2035d5"],
+    "10002": ["00fec421dae930e4"],
+    "596505": ["d7bb9dd57f5b70c6"],
+    "596506": ["e1a2c63553bc7635"],
+    "4172418": ["2e8c1ab6b13038cf"]
+  },
+  "hijackers": [
+    {
+      "filter_index": "100000",
+      "label": "OutlineZero",
+      "description": "OutlineZero-style plugin assigns filter_index = 100000 to shared body shaders, globally overriding the canonical value every character mod checks with vs/ps ==.",
+      "known_hijacked_hashes": ["f3b955247775c7bf"],
+      "required_main_ini_guard": "$current_ps != 100000 && $current_vs != 100000"
+    }
+  ],
+  "known_hotfixes": [
+    {
+      "id": "efmi_skinmain_5869b530",
+      "description": "Author-published hotfix: add the missing [ShaderOverrideSkinMain] (hash 5869b530fc5ca4cf -> filter_index 202) to mods that check filter_index 202 but never declare this shader.",
+      "section": "ShaderOverrideSkinMain",
+      "keys": [
+        {"key": "hash", "value": "5869b530fc5ca4cf"},
+        {"key": "filter_index", "value": "202"},
+        {"key": "allow_duplicate_hash", "value": "overrule"}
+      ],
+      "when": {"required_if_referenced_fi": ["202"]},
+      "source": "user_registry_2026-12-31"
+    }
+  ]
+}

@@ -33,6 +33,13 @@ from ..native_bridge import (
     parse_ini_cst,
 )
 from ..registry import ToolSpec
+from ..shader_registry import (
+    load_ignored_markers,
+    load_shader_registry,
+    parse_hotfix_op,
+    plan_canonical_remap_for_mod,
+    plan_known_hotfixes_for_mod,
+)
 
 if TYPE_CHECKING:
     from ..server import ModfixContext
@@ -851,6 +858,7 @@ def register(ctx: ModfixContext) -> None:
         preconditions: dict[str, str] = {}
         requires_confirm = False
         plan_unknowns: list[str] = []
+        extra_diffs: list[str] = []
 
         source_encoding = entry.get("source_encoding", "utf-8")
         orig_sha = entry.get("source_sha256") or hashlib.sha256(
@@ -877,6 +885,38 @@ def register(ctx: ModfixContext) -> None:
                         )
                     )
                     requires_confirm = True
+                continue
+
+            if op_name == "link_shader_filter_index" and not filter_index_map:
+                # No caller map: remap against the authoritative registry (declaration + every
+                # vs/ps ==/!= reference across the mod's INIs). overrule alone fixes nothing.
+                reg = load_shader_registry(ctx.rules_root, game_id)
+                if reg is not None:
+                    rm = plan_canonical_remap_for_mod(
+                        mod_root, rel_path, updated, reg, markers=load_ignored_markers(ctx.rules_root)
+                    )
+                    updated = rm["entry_new_text"]
+                    if rm["entry_desc"]:
+                        applied_descs.append(rm["entry_desc"])
+                    for sop in rm["sibling_operations"]:
+                        extra_diffs.append(sop["unified_diff"])
+                        plan_ops.append(PatchOperation(**{k: v for k, v in sop.items() if k != "unified_diff"}))
+                    preconditions.update(rm["sibling_preconditions"])
+                    requires_confirm = requires_confirm or rm["requires_human_confirm"]
+                continue
+            is_hotfix, hotfix_id = parse_hotfix_op(op_name)
+            if is_hotfix:
+                reg = load_shader_registry(ctx.rules_root, game_id)
+                if reg is not None:
+                    updated, hf_descs, _rows = plan_known_hotfixes_for_mod(
+                        mod_root,
+                        rel_path,
+                        updated,
+                        reg,
+                        hotfix_id=hotfix_id,
+                        markers=load_ignored_markers(ctx.rules_root),
+                    )
+                    applied_descs.extend(hf_descs)
                 continue
 
             cur_doc = parse_ini_cst(updated)
@@ -953,6 +993,7 @@ def register(ctx: ModfixContext) -> None:
                 ),
             )
 
+        diff += "".join(extra_diffs)
         status = "ready" if plan_ops else "no_op"
         plan = PatchPlan(
             plan_id=plan_id,

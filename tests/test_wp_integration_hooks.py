@@ -82,3 +82,46 @@ def test_efmi_merged_skeleton_buffer_type_closed_loop(tmp_path: Path) -> None:
         {"cst_handle": cst2, "game_id": "efmi", "operations": ["fix_efmi_merged_skeleton_buffer"]},
     )["data"]
     assert again["status"] == "no_op"
+
+
+def test_registry_canonical_remap_through_patch_plan_and_tx(tmp_path: Path) -> None:
+    """fi=9301 on a registry hash is flagged even with overrule, and remapped to 2300.2 in every INI."""
+    mod_dir = tmp_path / "Fluorite_Recolor"
+    mod_dir.mkdir()
+    (mod_dir / "main.ini").write_text(
+        "[ShaderOverrideBodyVS]\n"
+        "hash = 784e51029d4eee9c\n"
+        "filter_index = 9301\n"
+        "allow_duplicate_hash = overrule\n"
+        "[TextureOverrideBody]\n"
+        "hash = 0badc0de\n"
+        "if vs == 9301\n"
+        "    handling = skip\n"
+        "endif\n",
+        encoding="utf-8",
+    )
+    (mod_dir / "extra.ini").write_text(
+        "[TextureOverrideFace]\nhash = 0badc0df\nif ps != 9301\n    handling = skip\nendif\n",
+        encoding="utf-8",
+    )
+    ctx = _ctx(tmp_path)
+    cst_h = ctx.invoke("ini_parse_cst", {"mod_root": str(mod_dir), "entry_ini": "main.ini"})["data"]["cst_handle"]
+    lint = ctx.invoke("ini_lint_static", {"cst_handle": cst_h, "game_id": "efmi"})
+    assert "SHADER_FI_NONCANONICAL" in {d["rule_id"] for d in lint["data"]["diagnostics"]}
+
+    plan = ctx.invoke(
+        "patch_plan_ini",
+        {"cst_handle": cst_h, "game_id": "efmi", "operations": ["link_shader_filter_index"]},
+    )["data"]
+    assert plan["status"] == "ready"
+    tx = ctx.invoke("tx_apply_patch", {"plan_id": plan["plan_id"], "human_confirmed": True})["data"]
+    assert tx["status"] == "committed", tx
+    main_txt = (mod_dir / "main.ini").read_text(encoding="utf-8")
+    extra_txt = (mod_dir / "extra.ini").read_text(encoding="utf-8")
+    assert "filter_index = 2300.2" in main_txt and "if vs == 2300.2" in main_txt
+    assert "if ps != 2300.2" in extra_txt
+    assert "9301" not in main_txt + extra_txt
+
+    cst2 = ctx.invoke("ini_parse_cst", {"mod_root": str(mod_dir), "entry_ini": "main.ini"})["data"]["cst_handle"]
+    lint2 = ctx.invoke("ini_lint_static", {"cst_handle": cst2, "game_id": "efmi"})
+    assert "SHADER_FI_NONCANONICAL" not in {d["rule_id"] for d in lint2["data"]["diagnostics"]}

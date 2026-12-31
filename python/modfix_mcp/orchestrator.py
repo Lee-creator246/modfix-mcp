@@ -13,6 +13,11 @@ from typing import TYPE_CHECKING, Any
 
 from .keybind_engine import _extract_doc_key_sections, audit_key_sections
 from .keybind_policy import REMAPPABLE_RULE_IDS
+from .shader_registry import (
+    annotate_conflicts_with_registry,
+    load_shader_registry,
+    recommended_canonical_fi,
+)
 
 if TYPE_CHECKING:
     from .server import ModfixContext
@@ -861,11 +866,22 @@ def diagnose_and_plan_mod(
                     },
                     "Non-destructively rename one colliding mod INI to DISABLED_* (never delete).",
                 )
+        _reg = load_shader_registry(ctx.rules_root, eff_game)
+        annotate_conflicts_with_registry(conflict_rep.get("shader_filter_index_conflicts", {}), _reg)
         for sh, sinfo in conflict_rep.get("shader_filter_index_conflicts", {}).items():
             files = sinfo.get("files", [])
             if not mod_rel_prefix or any(f.lower().startswith(mod_rel_prefix) for f in files):
                 distinct = sinfo.get("distinct_filter_indices", [])
-                canonical_fi = distinct[0] if distinct else "100"
+                canonical_fi, _basis = recommended_canonical_fi(sh, distinct, _reg)
+                fi_args: dict[str, Any] = {
+                    "cst_handle": next(iter(ini_handles.values()), "<cst_handle>"),
+                    "game_id": eff_game,
+                    "operations": ["link_shader_filter_index"],
+                }
+                if canonical_fi is None:
+                    # Not in the registry: keep the old caller-map fallback.
+                    canonical_fi = distinct[0] if distinct else "100"
+                    fi_args["filter_index_map"] = {sh: canonical_fi}
                 mod_shader_fi_conflicts.append(
                     {"shader_hash": sh, "distinct_filter_indices": distinct, "files": files}
                 )
@@ -875,13 +891,9 @@ def diagnose_and_plan_mod(
                     "needs_human_confirm",
                     f"ShaderOverride filter_index conflict on {sh} ({distinct}) across: {', '.join(files)}",
                     "patch_plan_ini",
-                    {
-                        "cst_handle": next(iter(ini_handles.values()), "<cst_handle>"),
-                        "game_id": eff_game,
-                        "operations": ["link_shader_filter_index"],
-                        "filter_index_map": {sh: canonical_fi},
-                    },
-                    "Unify filter_index + allow_duplicate_hash=overrule and update vs/ps stage checks across colliding mods.",
+                    fi_args,
+                    "Remap to the registry canonical filter_index (declaration + vs/ps refs across all INIs); "
+                    "allow_duplicate_hash=overrule only suppresses the warning and does not stop fi overwrites.",
                 )
 
     # 8. If unknown hashes remain and no catalog migration/verified hit covered them, guide dump workflow

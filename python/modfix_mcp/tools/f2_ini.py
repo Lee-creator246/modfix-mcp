@@ -13,6 +13,7 @@ from ..efmi_rules import lint_merged_skeleton_section
 from ..keybind_engine import audit_mod_keybinds
 from ..native_bridge import parse_ini_cst, render_ini_cst
 from ..registry import ToolSpec
+from ..shader_registry import load_shader_registry, registry_diagnostics
 from ..text_codec import decode_text_bytes, read_text_lenient
 
 if TYPE_CHECKING:
@@ -757,6 +758,9 @@ def register(ctx: ModfixContext) -> None:
                                         s_line,
                                         f"Non-merged cross-IB vb2 resource [{orig_name}] has stride={stride_val}; expected one of {allowed_vb2}.",
                                     )
+
+        # --- Authoritative ShaderOverride filter_index registry (non-canonical fi / OutlineZero hijack) ---
+        diags.extend(registry_diagnostics(doc, load_shader_registry(ctx.rules_root, game_id), file_rel))
 
         return {
             "cst_handle": cst_handle,
