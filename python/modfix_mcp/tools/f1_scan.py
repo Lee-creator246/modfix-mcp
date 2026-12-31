@@ -12,6 +12,7 @@ from typing import TYPE_CHECKING, Any
 from ..contracts import ToolFamily
 from ..orchestrator import diagnose_and_plan_mod, diagnose_mods_batch
 from ..registry import ToolSpec
+from ..structure_audit import audit_mod_folder_structure
 from ..text_codec import decode_text_lenient
 from ..verified_ledger import run_ledger_batch_audit
 
@@ -247,6 +248,9 @@ def register(ctx: ModfixContext) -> None:
             "intrusive_manager_tags_found": sorted(intrusive_tags_found),
             "asset_count": len(assets),
             "assets": assets,
+            "structure_diagnostics": audit_mod_folder_structure(
+                root, markers=markers, game_id=game_id or inferred
+            ),
         }
 
     def mod_parse_runtime_log(

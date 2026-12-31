@@ -149,3 +149,30 @@ def test_nrmm_overrule_downgrade_lint_plan_requires_confirm(tmp_path: Path) -> N
     assert ok["status"] == "committed"
     assert "allow_duplicate_hash = overrule" in (mod_dir / "mod.ini").read_text(encoding="utf-8")
     assert (mod_dir / "mod.ini_managed_backup").read_text(encoding="utf-8") == backup
+
+
+def test_structure_hooks_candidates_scan_and_namespace(tmp_path: Path) -> None:
+    mod_dir = tmp_path / "Mods" / "QiuLi"
+    (mod_dir / "Texture").mkdir(parents=True)
+    (mod_dir / "Texture" / "Body.dds").write_bytes(b"DDS ")
+    (mod_dir / "mod.ini").write_text(
+        "[TextureOverrideBody]\nhash = 12345678\nps-t0 = ResourceBody\n"
+        "[ResourceBody]\nfilename = Buffer/Body.dds\n",
+        encoding="utf-8",
+    )
+    ctx = _ctx(tmp_path)
+    scan = ctx.invoke("mod_scan_workspace", {"mod_root": str(mod_dir)})["data"]
+    codes = {d.get("rule_id") or d.get("code") for d in scan["structure_diagnostics"]}
+    assert "MISSING_PREVIEW" in codes
+
+    cst_h = ctx.invoke("ini_parse_cst", {"mod_root": str(mod_dir), "entry_ini": "mod.ini"})["data"]["cst_handle"]
+    lint = ctx.invoke("ini_lint_static", {"cst_handle": cst_h, "game_id": "efmi"})["data"]["diagnostics"]
+    missing = next(d for d in lint if d["rule_id"] == "INI_MISSING_REFERENCED_FILE")
+    assert any("Texture/Body.dds" in str(c) for c in missing.get("candidates", []))
+    assert "MISSING_NAMESPACE" in {d["rule_id"] for d in lint}
+
+    plan = ctx.invoke(
+        "patch_plan_ini", {"cst_handle": cst_h, "game_id": "efmi", "operations": ["inject_namespace"]}
+    )["data"]
+    assert plan["status"] == "ready"
+    assert "+namespace = batchfix\\" in plan["unified_diff"]

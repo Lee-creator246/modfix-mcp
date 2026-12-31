@@ -41,6 +41,7 @@ from ..shader_registry import (
     plan_canonical_remap_for_mod,
     plan_known_hotfixes_for_mod,
 )
+from ..structure_audit import namespace_for_ini, plan_inject_namespace
 
 if TYPE_CHECKING:
     from ..server import ModfixContext
@@ -904,6 +905,13 @@ def register(ctx: ModfixContext) -> None:
                         plan_ops.append(PatchOperation(**{k: v for k, v in sop.items() if k != "unified_diff"}))
                     preconditions.update(rm["sibling_preconditions"])
                     requires_confirm = requires_confirm or rm["requires_human_confirm"]
+                continue
+            if op_name == "inject_namespace":
+                updated, ns_desc = plan_inject_namespace(
+                    parse_ini_cst(updated), namespace_for_ini(mod_root, rel_path, game_id=game_id)
+                )
+                if ns_desc:
+                    applied_descs.append(ns_desc)
                 continue
             if op_name == "restore_nrmm_overrule":
                 nrmm = plan_restore_nrmm_overrule(updated, Path(mod_root) / rel_path, mod_root=mod_root)

@@ -15,6 +15,13 @@ from ..native_bridge import parse_ini_cst, render_ini_cst
 from ..nrmm_guard import lint_against_managed_backup
 from ..registry import ToolSpec
 from ..shader_registry import load_shader_registry, registry_diagnostics
+from ..structure_audit import (
+    FileIndex,
+    classify_duplicate_section,
+    detect_default_off_toggles,
+    enrich_missing_file_diag,
+    lint_missing_namespace,
+)
 from ..text_codec import decode_text_bytes, read_text_lenient
 
 if TYPE_CHECKING:
@@ -198,11 +205,13 @@ def register(ctx: ModfixContext) -> None:
             )
 
         for dup in symbols.get("duplicate_sections", []):
+            # Identical / export-template duplicates are warnings; differing overrides stay errors.
+            dup_cls = classify_duplicate_section(doc, dup)
             add_diag(
-                "error",
+                dup_cls["severity"],
                 "INI_DUPLICATE_SECTION",
                 dup["lines"][1],
-                f"Duplicate section [{dup['name']}] also defined at line {dup['lines'][0]}.",
+                f"Duplicate section [{dup['name']}] also defined at line {dup['lines'][0]}. {dup_cls['hint']}".rstrip(),
             )
 
         referenced_res: set[str] = set(entry.get("companion_referenced_resources", []))
@@ -212,6 +221,7 @@ def register(ctx: ModfixContext) -> None:
             if rref.get("is_namespaced"):
                 referenced_res.add(rname_low.split("\\")[-1])
 
+        file_index: FileIndex | None = None
         for fref in symbols.get("filename_refs", []):
             rel_ref = fref["filename"].replace("\\", "/")
             if not (ini_dir / rel_ref).exists():
@@ -230,6 +240,17 @@ def register(ctx: ModfixContext) -> None:
                         "INI_MISSING_REFERENCED_FILE",
                         fref["line"],
                         f"Referenced file '{fref['filename']}' in [{sec_name_ref}] does not exist on disk.",
+                    )
+                    # Look in the mod itself first (case, Buffer/Texture misplacement, unextracted archive).
+                    file_index = file_index or FileIndex.build(mod_root)
+                    enrich_missing_file_diag(
+                        diags[-1],
+                        mod_root=mod_root,
+                        ini_dir=ini_dir,
+                        filename=fref["filename"],
+                        doc=doc,
+                        section=sec_name_ref,
+                        file_index=file_index,
                     )
 
         defined_res = {r.lower() for r in symbols.get("resources_defined", [])} | set(
@@ -762,6 +783,10 @@ def register(ctx: ModfixContext) -> None:
 
         # --- Authoritative ShaderOverride filter_index registry (non-canonical fi / OutlineZero hijack) ---
         diags.extend(registry_diagnostics(doc, load_shader_registry(ctx.rules_root, game_id), file_rel))
+
+        # --- Structure lints: missing namespace, default-off toggles ("fake failure") ---
+        diags.extend(lint_missing_namespace(doc, game_id=game_id, rel_path=file_rel, mod_root=mod_root))
+        diags.extend(detect_default_off_toggles(doc, rel_path=file_rel, mod_root=mod_root))
 
         # --- NRMM managed-rewrite pollution vs `<name>.ini_managed_backup` ---
         diags.extend(lint_against_managed_backup(mod_root / file_rel, file_rel, active_text=entry["source"]))

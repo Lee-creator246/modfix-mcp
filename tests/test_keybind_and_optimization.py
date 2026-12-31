@@ -248,7 +248,9 @@ def test_optimization_ops_shader_filter_linker_and_ib_clamp(tmp_path: Path) -> N
     # Re-lint ModA: zero IB OOB, zero analyse_options, zero unused missing resource warnings!
     h2 = ctx.invoke("ini_parse_cst", {"mod_root": str(m1), "entry_ini": "a.ini"})["data"]["cst_handle"]
     lint2 = ctx.invoke("ini_lint_static", {"cst_handle": h2, "game_id": "efmi"})
-    assert lint2["data"]["diagnostic_count"] == 0
+    # EFMI INIs without `namespace =` now get a MISSING_NAMESPACE warning (user batch: 61 fixed);
+    # nothing else may remain after the optimisation ops.
+    assert [d["rule_id"] for d in lint2["data"]["diagnostics"]] in ([], ["MISSING_NAMESPACE"])
 
 
 def test_cli_keybinds_and_optimize_end_to_end(tmp_path: Path, capsys) -> None:

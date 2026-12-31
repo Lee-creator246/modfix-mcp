@@ -258,7 +258,7 @@ def test_ledger_never_written_inside_mods_root(tmp_path: Path) -> None:
 def test_large_library_stays_within_budget(tmp_path: Path) -> None:
     mods = tmp_path / "Mods"
     for i in range(90):
-        _mk_mod(mods, f"_MANAGED_/group_{i % 5}/FakeBulkMod_{i:03d}", f"[TextureOverrideFake{i}]\nhash = {i:08x}\n")
+        _mk_mod(mods, f"_MANAGED_/group_{i % 5}/FakeBulkMod_{i:03d}", f"namespace = fake\\bulk{i:03d}\n[TextureOverrideFake{i}]\nhash = {i:08x}\n")
     ctx = ModfixContext(state_root=tmp_path / ".modfix", session_id="s_big")
     res = ctx.invoke("mod_batch_audit", {"mods_root": str(mods), "game_id": "efmi", "incremental": True})
     assert res["ok"] is True and res["truncated"] is False
