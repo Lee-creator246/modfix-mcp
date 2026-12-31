@@ -12,6 +12,7 @@ from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
 from .keybind_engine import _extract_doc_key_sections, audit_key_sections
+from .keybind_policy import REMAPPABLE_RULE_IDS
 
 if TYPE_CHECKING:
     from .server import ModfixContext
@@ -462,7 +463,7 @@ def diagnose_and_plan_mod(
             krid = kd["rule_id"]
             if krid == "KEY_PUNCT_OR_NUMPAD_VK" and "normalize_keybinds_vk" not in auto_ops:
                 auto_ops.append("normalize_keybinds_vk")
-            elif krid in ("KEY_GLOBAL_CONFLICT", "KEY_DUP_IN_MOD") and "remap_keybinds" not in auto_ops:
+            elif krid in REMAPPABLE_RULE_IDS and "remap_keybinds" not in auto_ops:
                 auto_ops.append("remap_keybinds")
             elif krid == "KEY_MISSING_BINDING":
                 add_step(

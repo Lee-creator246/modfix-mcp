@@ -11,6 +11,7 @@ from typing import Any
 from . import __version__
 from .catalog_store import discover_external_catalog_sources, harvest_verified_baseline
 from .external_tools import build_tools_inventory
+from .keybind_policy import REMAPPABLE_RULE_IDS
 from .native_bridge import backend_info
 from .orchestrator import diagnose_and_plan_mod, diagnose_mods_batch
 from .render_preview import render_mesh_multiview
@@ -300,7 +301,7 @@ def cmd_keybinds(args: argparse.Namespace) -> int:
         ops = ops_by_file.setdefault(rel_f, [])
         if d["rule_id"] == "KEY_PUNCT_OR_NUMPAD_VK" and "normalize_keybinds_vk" not in ops:
             ops.append("normalize_keybinds_vk")
-        elif d["rule_id"] in ("KEY_GLOBAL_CONFLICT", "KEY_DUP_IN_MOD") and "remap_keybinds" not in ops:
+        elif d["rule_id"] in REMAPPABLE_RULE_IDS and "remap_keybinds" not in ops:
             ops.append("remap_keybinds")
 
     staged: list[dict[str, Any]] = []
@@ -317,6 +318,7 @@ def cmd_keybinds(args: argparse.Namespace) -> int:
                 "game_id": args.game,
                 "operations": ops,
                 "reserved_profile_path": args.reserved_profile,
+                "mod_verified": args.mod_verified,
             },
         )["data"]
         if plan["status"] == "ready":
@@ -569,6 +571,11 @@ def main(argv: list[str] | None = None) -> int:
     p_kb.add_argument("--reserved-profile", default=None, help="Optional custom reserved hotkeys JSON")
     p_kb.add_argument("--auto-adapt", action="store_true", help="Plan VK normalization and conflict-free key remapping")
     p_kb.add_argument("--apply", action="store_true", help="Commit staged keybind plans via tx_apply_patch")
+    p_kb.add_argument(
+        "--mod-verified",
+        action="store_true",
+        help="Allow remapping (mod already repaired, configured and key-tested)",
+    )
     p_kb.add_argument("--state-root", type=Path, default=None)
 
     p_opt = sub.add_parser("optimize", help="Clean analyse_options, prune unused missing resources, and normalize keybind VK syntax")

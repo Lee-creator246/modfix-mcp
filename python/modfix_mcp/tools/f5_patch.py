@@ -21,7 +21,11 @@ from ..contracts import GameId, PatchOperation, PatchPlan, ToolFamily
 from ..cst_engine import comment_out_line, rebuild_kv_line, render_cst_raw_lines
 from ..dds_inspect import DXGI_NAME_TO_ID
 from ..external_tools import discover_blender_installations, resolve_external_tool
-from ..keybind_engine import rewrite_doc_normalize_keybinds_vk, rewrite_doc_remap_keybinds
+from ..keybind_engine import (
+    remap_report_unknowns,
+    rewrite_doc_normalize_keybinds_vk,
+    rewrite_doc_remap_keybinds,
+)
 from ..native_bridge import (
     EFMI_SHAPEKEY_BATCH_CONFIGS_BYTES,
     inspect_dds_bytes,
@@ -170,6 +174,7 @@ def _apply_cst_op(
     companion_referenced_resources: list[str] | None = None,
     companion_resource_files: dict[str, dict[str, Any]] | None = None,
     migration_meta: dict[str, dict[str, Any]] | None = None,
+    mod_verified: bool = False,
     report: dict[str, Any] | None = None,
 ) -> tuple[str, str | None]:
     """Apply a single structural CST rewrite returning (new_text, change_description | None)."""
@@ -603,6 +608,8 @@ def _apply_cst_op(
             rules_root=rules_root,
             keybind_map=keybind_map,
             reserved_profile_path=reserved_profile_path,
+            mod_verified=mod_verified,
+            report=report,
         )
 
     elif op_name == "clean_analyse_options":
@@ -820,6 +827,7 @@ def register(ctx: ModfixContext) -> None:
         reserved_profile_path: str | None = None,
         filter_index_map: dict[str, str] | None = None,
         migration_meta: dict[str, dict[str, Any]] | None = None,
+        mod_verified: bool = False,
     ) -> dict[str, Any]:
         if cst_handle not in ctx.cst_cache:
             raise KeyError(f"Unknown cst_handle: {cst_handle}")
@@ -833,6 +841,7 @@ def register(ctx: ModfixContext) -> None:
         plan_ops: list[PatchOperation] = []
         preconditions: dict[str, str] = {}
         requires_confirm = False
+        plan_unknowns: list[str] = []
 
         source_encoding = entry.get("source_encoding", "utf-8")
         orig_sha = entry.get("source_sha256") or hashlib.sha256(
@@ -877,7 +886,9 @@ def register(ctx: ModfixContext) -> None:
                 ini_dir=ini_dir,
                 companion_referenced_resources=entry.get("companion_referenced_resources"),
                 companion_resource_files=entry.get("companion_resource_files"),
+                mod_verified=mod_verified,
             )
+            plan_unknowns.extend(remap_report_unknowns(op_report))
             if desc:
                 applied_descs.append(desc)
                 if op_name == "fix_ib_drawindexed_clamp":
@@ -901,9 +912,12 @@ def register(ctx: ModfixContext) -> None:
         if part_maps:
             # Only part maps change the rewritten text; keep keys stable for callers without them.
             sig_payload["m"] = part_maps
+        if mod_verified:
+            # Verified and unverified remap plans rewrite different text: keep their keys apart.
+            sig_payload["v"] = True
         map_sig = (
             hashlib.sha256(json.dumps(sig_payload, sort_keys=True).encode("utf-8")).hexdigest()[:8]
-            if (hash_map or keybind_map or filter_index_map or part_maps)
+            if (hash_map or keybind_map or filter_index_map or part_maps or mod_verified)
             else ""
         )
         idem_key = f"ini:{game_id}:{'+'.join(sorted(operations))}:{rel_path}:{map_sig}"
@@ -941,6 +955,7 @@ def register(ctx: ModfixContext) -> None:
             operations=plan_ops,
             unified_diff=diff,
             requires_human_confirm=requires_confirm,
+            unknowns=plan_unknowns,
         )
         dumped = plan.model_dump(mode="json")
         ctx.plan_cache[plan_id] = dumped
@@ -1566,6 +1581,11 @@ def register(ctx: ModfixContext) -> None:
                         "type": "object",
                         "description": "Per old hash: hash_lookup_catalog match fields (part_map, source, reviewed) used by migrate_hashes to remap match_first_index/match_index_count.",
                         "additionalProperties": {"type": "object"},
+                    },
+                    "mod_verified": {
+                        "type": "boolean",
+                        "default": False,
+                        "description": "Opt-in: mod already repaired/configured/key-tested; required before remap_keybinds rewrites the author's keys.",
                     },
                 },
             },
