@@ -905,6 +905,7 @@ def register(ctx: ModfixContext) -> None:
                         plan_ops.append(PatchOperation(**{k: v for k, v in sop.items() if k != "unified_diff"}))
                     preconditions.update(rm["sibling_preconditions"])
                     requires_confirm = requires_confirm or rm["requires_human_confirm"]
+                    plan_unknowns.extend(rm.get("notes", []))
                 continue
             if op_name == "inject_namespace":
                 updated, ns_desc = plan_inject_namespace(

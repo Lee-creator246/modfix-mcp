@@ -385,3 +385,87 @@ def test_scan_mods_finds_global_hijackers(tmp_path: Path, reg) -> None:
         ("Other/x.ini", "SHADER_FI_NONCANONICAL"),
         ("Plugin/outline.ini", "OUTLINEZERO_SHARED_SHADER_HIJACK"),
     ]
+
+
+# ---------------------------------------------------------------- review fixes (P1)
+
+
+def _mod_with_sibling(tmp_path: Path, sib_bytes: bytes) -> tuple[Path, str]:
+    mod = tmp_path / "ModU"
+    (mod / "parts").mkdir(parents=True)
+    entry = _so("Dec", H_DEC, "9301")
+    (mod / "main.ini").write_text(entry, encoding="utf-8", newline="")
+    (mod / "parts" / "ok.ini").write_text(
+        "[TextureOverrideOk]\nhash = cccc000000000003\nif vs == 9301\nendif\n", encoding="utf-8", newline=""
+    )
+    (mod / "parts" / "bad.ini").write_bytes(sib_bytes)
+    return mod, entry
+
+
+@pytest.mark.parametrize(
+    "sib_bytes",
+    [
+        # Not valid in UTF-8, GBK, GB18030, cp932 or cp1252 -> UnsupportedTextEncodingError.
+        b"[CommandListBad]\nif vs == 9301\n\x81\x8d\x8f\x90\x9d\nendif\n",
+        # BOM-less UTF-16 "decodes" as UTF-8 full of NULs: refs are invisible to the scanner.
+        "[CommandListBad]\nif vs == 9301\nendif\n".encode("utf-16-le"),
+    ],
+    ids=["undecodable", "bomless_utf16"],
+)
+def test_mod_level_remap_refuses_when_a_sibling_cannot_be_read(tmp_path: Path, reg, sib_bytes: bytes) -> None:
+    mod, entry = _mod_with_sibling(tmp_path, sib_bytes)
+    res = plan_canonical_remap_for_mod(mod, "main.ini", entry, reg)
+    # No partial remap: entry untouched, no sibling edits, no preconditions on edited files.
+    assert res["entry_new_text"] == entry
+    assert res["entry_desc"] is None
+    assert res["sibling_operations"] == []
+    assert res["sibling_preconditions"] == {}
+    assert res["requires_human_confirm"] is True
+    assert res["refused"] is True
+    assert [u["file"] for u in res["unreadable_siblings"]] == ["parts/bad.ini"]
+    assert res["notes"] and "parts/bad.ini" in res["notes"][0]
+    assert res["report"]["unreadable_siblings"] == res["unreadable_siblings"]
+
+
+def test_mod_level_remap_unreadable_sibling_without_transitions_only_notes(tmp_path: Path, reg) -> None:
+    mod, _entry = _mod_with_sibling(tmp_path, b"\x81\x8d\x8f\x90\x9d\n")
+    canon = _so("Dec", H_DEC, "2300.2")
+    res = plan_canonical_remap_for_mod(mod, "main.ini", canon, reg)
+    assert res["entry_new_text"] == canon
+    assert res["refused"] is False
+    assert res["requires_human_confirm"] is False
+    assert [u["file"] for u in res["unreadable_siblings"]] == ["parts/bad.ini"]
+    assert res["notes"]
+
+
+def test_mod_level_remap_readable_siblings_have_no_notes(tmp_path: Path, reg) -> None:
+    mod, entry = _mod_with_sibling(tmp_path, b"[CommandListFine]\nif vs == 9301\nendif\n")
+    res = plan_canonical_remap_for_mod(mod, "main.ini", entry, reg)
+    assert res["refused"] is False and res["notes"] == [] and res["unreadable_siblings"] == []
+    assert sorted(o["rel_path"] for o in res["sibling_operations"]) == ["parts/bad.ini", "parts/ok.ini"]
+
+
+@pytest.mark.parametrize(
+    ("line", "expected"),
+    [
+        ("allow_duplicate_hash = true ; keep me", "allow_duplicate_hash = overrule ; keep me"),
+        ("allow_duplicate_hash=false", "allow_duplicate_hash=overrule"),
+        ("allow_duplicate_hash = ; empty", "allow_duplicate_hash = overrule ; empty"),
+    ],
+)
+def test_ensure_overrule_rewrites_existing_non_overrule_value_in_place(reg, line: str, expected: str) -> None:
+    src = _so("A", H_DEC, "9301", line)
+    rep = plan_canonical_remap({"m.ini": src}, reg, ensure_overrule=True)
+    out = rep["files"]["m.ini"]["new_text"]
+    assert f"filter_index = 2300.2\n{expected}\n" in out
+    assert out.lower().count("allow_duplicate_hash") == 1
+    # Idempotent second pass.
+    rep2 = plan_canonical_remap({"m.ini": out}, reg, ensure_overrule=True)
+    assert rep2["files"]["m.ini"]["changed"] is False
+
+
+def test_ensure_overrule_leaves_existing_overrule_and_eof_untouched(reg) -> None:
+    src = f"[ShaderOverrideA]\nhash = {H_DEC}\nallow_duplicate_hash = Overrule\nfilter_index = 9301"
+    rep = plan_canonical_remap({"m.ini": src}, reg, ensure_overrule=True)
+    out = rep["files"]["m.ini"]["new_text"]
+    assert out == src.replace("9301", "2300.2")

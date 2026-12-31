@@ -227,6 +227,7 @@ def collect_shader_overrides(doc: dict[str, Any]) -> list[dict[str, Any]]:
             "filter_index": None,
             "filter_index_idx": None,
             "allow_duplicate_hash": None,
+            "allow_duplicate_hash_idx": None,
         }
         for i in range(sec["start_line"], sec["end_line"]):
             ln = lines[i]
@@ -234,6 +235,10 @@ def collect_shader_overrides(doc: dict[str, Any]) -> list[dict[str, Any]]:
                 continue
             k = ln["key"].lower()
             v = _value_code(ln["value"])
+            if k == "allow_duplicate_hash":
+                # Track the line even when its value is empty so ensure_overrule rewrites it in
+                # place instead of adding a second key.
+                item["allow_duplicate_hash_idx"] = i
             if not v:
                 continue
             if k == "hash":
@@ -305,7 +310,8 @@ def _rewrite_refs_in_code(code: str, transitions: dict[Decimal, str]) -> tuple[s
 def _replace_value_token(value: str, new_token: str) -> str:
     code = _value_code(value)
     if not code:
-        return new_token
+        rest = value.strip()
+        return f"{new_token} {rest}" if rest else new_token
     pos = value.find(code)
     return value[:pos] + new_token + value[pos + len(code) :]
 
@@ -557,11 +563,19 @@ def plan_canonical_remap(
             raw_out[idx] = rebuild_kv_line(lines[idx], new_value=_replace_value_token(lines[idx]["value"], transitions[k]))
             decl += 1
             if ensure_overrule and ov["allow_duplicate_hash"] != "overrule":
-                ln = lines[idx]
-                eol = ln.get("eol") or "\n"
-                if not raw_out[idx].endswith(("\n", "\r\n")):
-                    raw_out[idx] += eol
-                if ov["allow_duplicate_hash"] is None:
+                adh_idx = ov["allow_duplicate_hash_idx"]
+                if adh_idx is not None:
+                    # Existing key with another value (true/false/empty): rewrite it in place,
+                    # keeping indent, separator, inline comment and EOL.
+                    adh = lines[adh_idx]
+                    raw_out[adh_idx] = rebuild_kv_line(
+                        adh, new_value=_replace_value_token(adh["value"], "overrule")
+                    )
+                else:
+                    ln = lines[idx]
+                    eol = ln.get("eol") or "\n"
+                    if not raw_out[idx].endswith(("\n", "\r\n")):
+                        raw_out[idx] += eol
                     raw_out[idx] += f"{ln.get('indent', '')}allow_duplicate_hash{ln.get('sep') or ' = '}overrule{eol}"
         if transitions:
             for idx in _expr_line_indexes(doc):
@@ -623,23 +637,50 @@ def _iter_mod_inis(mod_root: Path, markers: list[str]) -> list[Path]:
     return out
 
 
-def _read_siblings(
+def _read_siblings_checked(
     mod_root: Path, entry_rel: str, markers: list[str]
-) -> dict[str, tuple[str, str, str]]:
-    """rel -> (text, encoding, sha256 of raw bytes); undecodable files are skipped (never written)."""
+) -> tuple[dict[str, tuple[str, str, str]], list[dict[str, str]]]:
+    """(rel -> (text, encoding, sha256 of raw bytes), unreadable [{file, reason}]).
+
+    A sibling is unreadable when it cannot be read, no supported encoding round-trips it, it
+    decodes only into text with NUL characters (BOM-less UTF-16 "decodes" as UTF-8 that way, so
+    its ``vs == N`` references would be invisible) or the CST parser rejects it. Such files are
+    never written, and the caller must not treat them as "no references".
+    """
     entry_norm = Path(entry_rel).as_posix().lower()
     out: dict[str, tuple[str, str, str]] = {}
+    bad: list[dict[str, str]] = []
     for p in _iter_mod_inis(mod_root, markers):
         rel = p.relative_to(mod_root).as_posix()
         if rel.lower() == entry_norm:
             continue
-        raw = p.read_bytes()
+        try:
+            raw = p.read_bytes()
+        except OSError as exc:
+            bad.append({"file": rel, "reason": f"read_error: {type(exc).__name__}"})
+            continue
         try:
             text, enc = decode_text_bytes(raw)
         except (ValueError, UnicodeError):
+            bad.append({"file": rel, "reason": "unsupported_text_encoding"})
+            continue
+        if "\x00" in text:
+            bad.append({"file": rel, "reason": "nul_bytes_bomless_utf16_or_binary"})
+            continue
+        try:
+            parse_ini_cst(text)
+        except Exception as exc:  # noqa: BLE001 - any parser failure means "cannot inspect"
+            bad.append({"file": rel, "reason": f"cst_parse_error: {type(exc).__name__}"})
             continue
         out[rel] = (text, enc, hashlib.sha256(raw).hexdigest())
-    return out
+    return out, bad
+
+
+def _read_siblings(
+    mod_root: Path, entry_rel: str, markers: list[str]
+) -> dict[str, tuple[str, str, str]]:
+    """Readable siblings only (see :func:`_read_siblings_checked`)."""
+    return _read_siblings_checked(mod_root, entry_rel, markers)[0]
 
 
 def _sibling_op(rel: str, old: str, new: str, enc: str, desc: str) -> dict[str, Any]:
@@ -672,12 +713,51 @@ def plan_canonical_remap_for_mod(
 
     Returns ``entry_new_text`` / ``entry_desc`` for the plan's own INI plus ``sibling_operations``
     (``PatchOperation`` kwargs; pop ``unified_diff`` before constructing) and
-    ``sibling_preconditions`` (rel -> sha256) for the other INIs of the same mod.
+    ``sibling_preconditions`` (rel -> sha256) for the other INIs of the same mod, ``notes``
+    (human-readable, for the plan's ``unknowns``), ``unreadable_siblings`` and ``refused``.
+
+    If any sibling INI cannot be read or parsed, it may reference (or even declare) the values
+    being remapped, so a remap would leave its ``vs == old`` checks dangling and break the mod.
+    The remap is then refused as a whole: no edits, ``requires_human_confirm`` and a note naming
+    the files.
     """
     root = Path(mod_root)
-    sibs = _read_siblings(root, entry_rel, markers or [])
+    sibs, unreadable = _read_siblings_checked(root, entry_rel, markers or [])
     texts = {entry_rel: entry_text, **{r: t for r, (t, _e, _s) in sibs.items()}}
     rep = plan_canonical_remap(texts, registry, ensure_overrule=ensure_overrule)
+    notes: list[str] = []
+    bad_list = ", ".join(f"{u['file']} ({u['reason']})" for u in unreadable)
+    would_edit = bool(rep["fi_transitions"]) or any(f["changed"] for f in rep["files"].values())
+    if unreadable and would_edit:
+        notes.append(
+            "link_shader_filter_index registry remap refused: sibling INI(s) of this mod could not "
+            f"be read/parsed: {bad_list}. They may reference filter_index "
+            f"{sorted(rep['fi_transitions'])} and would keep the old value after a partial remap "
+            "(breaking the mod). Re-save them as UTF-8 (or UTF-16 with BOM), or disable them, "
+            "then plan again."
+        )
+        report = {k: v for k, v in rep.items() if k != "files"}
+        report["planned_fi_transitions"] = report.pop("fi_transitions")
+        report["fi_transitions"] = {}
+        report["file_updates"] = {}
+        report["unreadable_siblings"] = unreadable
+        report["refused"] = True
+        return {
+            "entry_new_text": entry_text,
+            "entry_desc": None,
+            "sibling_operations": [],
+            "sibling_preconditions": {},
+            "requires_human_confirm": True,
+            "refused": True,
+            "unreadable_siblings": unreadable,
+            "notes": notes,
+            "report": report,
+        }
+    if unreadable:
+        notes.append(
+            "link_shader_filter_index: sibling INI(s) could not be read/parsed and were not "
+            f"inspected: {bad_list}. No remap was needed for the readable files."
+        )
     ent = rep["files"][entry_rel]
     entry_desc = None
     if ent["changed"]:
@@ -704,12 +784,17 @@ def plan_canonical_remap_for_mod(
         r: {"decl_updates": f["decl_updates"], "ref_updates": f["ref_updates"]}
         for r, f in rep["files"].items() if f["changed"]
     }
+    report["unreadable_siblings"] = unreadable
+    report["refused"] = False
     return {
         "entry_new_text": ent["new_text"],
         "entry_desc": entry_desc,
         "sibling_operations": sib_ops,
         "sibling_preconditions": sib_pre,
         "requires_human_confirm": rep["requires_human_confirm"],
+        "refused": False,
+        "unreadable_siblings": unreadable,
+        "notes": notes,
         "report": report,
     }
 
