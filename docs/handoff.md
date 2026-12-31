@@ -14,7 +14,7 @@ Read only `docs/handoff.md` at session start (`AGENTS.md` auto-loads; `GEMINI.md
 | **Product Status** | Real-World Hardened AI Mod Repair/Optimization/Keybind/3D-Viewer Engine v0.2 (`37/37` MCP tools + CLI) |
 | **Python / uv** | Python `3.14.9`, `uv` + `.venv` synced (`dev` + `native`/`maturin` + optional `Pillow` MIT-CMU) |
 | **Native Rust** | `rust_pyo3` active (`rustc 1.100.1`, `pyo3 0.27.2`, 6 crates, **0 warnings**) |
-| **Test Gate** | `362/362` pytest (`python_fallback`; native parity via CI), `0` ruff errors, `15/15` cargo tests; GitHub CI runs ubuntu + windows |
+| **Test Gate** | `441/441` pytest (`python_fallback`; native parity via CI), `0` ruff errors, `15/15` cargo tests; GitHub CI runs ubuntu + windows |
 | **MCP Registry** | `37` registered / `30` default active (`dump` OFF, incl. 3 hash-migration tools); counts live only in `scripts/ci_doctor_check.py`; 5 game packs + 5 catalogs + `rules/shader_registry/efmi.json` + keybind red lines v2 + `rules/managers/env_rules.json` |
 | **CLI Commands** | `doctor`, `tools-check`, `serve`, `diagnose`, `repair`, `batch [--incremental --force]`, `rollback [--force]`, `harvest [--fast]`, `keybinds [--mod-verified]`, `optimize`, `render-preview`, `viewer`, `migrate snapshot/propose/promote` |
 | **Real-World Validated** | Built & verified interactive WebGL2 Before/After 3D viewer across real EFMI/ZZMI/SRMI mods (external harvested catalogs kept outside git) |
