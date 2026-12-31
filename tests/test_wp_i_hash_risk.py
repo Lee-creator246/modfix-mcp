@@ -37,9 +37,43 @@ def test_mod_unit_of_nrmm_and_plain() -> None:
 def test_ranges_overlap_rules() -> None:
     assert ranges_overlap(_e("a"), _e("b", "0", "100"))  # unrestricted overlaps everything
     assert ranges_overlap(_e("a", "0", "13692"), _e("b", "0", "13692"))
-    assert ranges_overlap(_e("a", "0", "200"), _e("b", "100", "50"))  # interval overlap
     assert not ranges_overlap(_e("a", "0", "100"), _e("b", "100", "50"))
-    assert not ranges_overlap(_e("a", "0"), _e("b", "15000"))  # no counts -> compare first index
+    assert not ranges_overlap(_e("a", "0"), _e("b", "15000"))  # different explicit first index
+
+
+def test_ranges_overlap_is_exact_match_not_interval() -> None:
+    # 3DMigoto: match_first_index / match_index_count are equality filters on the draw's
+    # StartIndexLocation / IndexCount, so [0,200) vs first=100 never fire on one draw.
+    assert not ranges_overlap(_e("a", "0", "200"), _e("b", "100", "50"))
+    assert not ranges_overlap(_e("a", "0", "200"), _e("b", "100"))
+    # same first index, different explicit counts -> different draws
+    assert not ranges_overlap(_e("a", "0", "200"), _e("b", "0", "300"))
+    # same first index, one count unspecified -> may hit the same draw
+    assert ranges_overlap(_e("a", "0", "200"), _e("b", "0"))
+    # no first index on either side, counts equal / one unspecified / different
+    assert ranges_overlap(_e("a", None, "13692"), _e("b", None, "13692"))
+    assert ranges_overlap(_e("a", None, "13692"), _e("b"))
+    assert not ranges_overlap(_e("a", None, "13692"), _e("b", None, "9000"))
+    # numeric normalisation: hex / inline comment
+    assert ranges_overlap(_e("a", "0x10", "8 ; body"), _e("b", "16", "8"))
+
+
+def test_different_explicit_first_index_is_range_disjoint_not_co_deploy() -> None:
+    entries = [_e("ModA/a.ini", "0", "200"), _e("ModB/b.ini", "100", "50")]
+    r = classify_hash("31313131", entries)
+    assert r["risk_class"] == "range_disjoint" and r["severity"] == "info"
+    assert r["pair_classes"] == ["range_disjoint"]
+
+
+def test_shared_hash_count_only_no_first_index_is_co_deploy_risk() -> None:
+    # Two characters share hash 29122995, both with match_index_count = 13692 and no first index.
+    entries = [
+        _e("_MANAGED_/group_18/SkinA/a.ini", None, "13692"),
+        _e("_MANAGED_/group_23/SkinB/b.ini", None, "13692"),
+    ]
+    r = classify_hash("29122995", entries)
+    assert r["risk_class"] == "co_deploy_risk" and r["severity"] == "medium"
+    assert "both_unrestricted" in r["reasons"]
 
 
 # ---------------------------------------------------------------- classes
@@ -246,3 +280,9 @@ def test_attach_hash_risk_on_real_ini_audit_conflicts(tmp_path: Path) -> None:
     assert all("advice" in rec for rec in collisions.values())
     assert summary["gating_info_available"] is True
     assert summary["actionable_count"] == 1
+
+
+def test_range_label_shows_count_only_filter() -> None:
+    entries = [_e("ModA/a.ini", None, "13692"), _e("ModB/b.ini", None, "13692")]
+    r = classify_hash("29122995", entries)
+    assert "count=13692" in r["advice"] and "unrestricted" not in r["advice"]

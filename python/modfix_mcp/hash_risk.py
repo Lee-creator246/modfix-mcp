@@ -12,7 +12,8 @@ overlapping draw range. Not all of those are bugs:
 * an override whose replacement lines sit inside ``if $var`` with a persist
   default of 0 (e.g. a UI avatar mod's ``$useRound = 0``) is inactive by
   default, so the collision is low risk;
-* namespaced mods on disjoint ``match_first_index`` ranges never clash.
+* entries whose explicit ``match_first_index`` / ``match_index_count`` differ never
+  fire on the same draw (3DMigoto matches them exactly), so they never clash.
 
 Everything here is read-only: pure functions over the collision records, plus
 ``collect_entry_context`` which reads INIs through ``read_text_lenient`` and the
@@ -148,28 +149,40 @@ def _to_int(val: Any) -> int | None:
             return None
 
 
+def _filter_value(val: Any) -> int | str | None:
+    """Normalise one draw filter value: ``None`` = unspecified, int when numeric, else raw text."""
+    if val is None:
+        return None
+    n = _to_int(val)
+    if n is not None:
+        return n
+    txt = str(val).split(";", 1)[0].strip().lower()
+    return txt or None
+
+
 def ranges_overlap(a: Mapping[str, Any], b: Mapping[str, Any]) -> bool:
     """True when two hash entries can match the same draw call.
 
-    A missing ``match_first_index`` means "every draw of this hash" and overlaps
-    everything. With both first indices known, a known count gives the interval
-    ``[first, first + count)``; an unknown count falls back to "same first index".
+    3DMigoto treats ``match_first_index`` / ``match_index_count`` as *equality* filters
+    on the draw's ``StartIndexLocation`` / ``IndexCount`` (not as an index interval), and
+    an override without a filter matches every draw of its hash. So two entries can fire
+    on one draw only when, for each of the two filters, the values are equal or at least
+    one side leaves it unspecified — the same rule ``ini_audit_conflicts`` uses.
     """
-    fa, fb = _to_int(a.get("match_first_index")), _to_int(b.get("match_first_index"))
-    if fa is None or fb is None:
-        return True
-    ca, cb = _to_int(a.get("match_index_count")), _to_int(b.get("match_index_count"))
-    if ca is None or cb is None or ca <= 0 or cb <= 0:
-        return fa == fb
-    return fa < fb + cb and fb < fa + ca
+    for key in ("match_first_index", "match_index_count"):
+        va, vb = _filter_value(a.get(key)), _filter_value(b.get(key))
+        if va is not None and vb is not None and va != vb:
+            return False
+    return True
 
 
 def _range_label(e: Mapping[str, Any]) -> str:
     f = e.get("match_first_index")
     c = e.get("match_index_count")
-    if f is None:
+    if f is None and c is None:
         return "unrestricted"
-    return f"first={f}" + (f",count={c}" if c is not None else "")
+    parts = ([f"first={f}"] if f is not None else []) + ([f"count={c}"] if c is not None else [])
+    return ",".join(parts)
 
 
 # ---------------------------------------------------------------------------
@@ -422,9 +435,12 @@ def _advice(h: str, cls: str, entries: list[dict[str, Any]], identities: list[st
             "(declared default 0); safe at defaults. Avoid enabling the toggle while the other mod is on screen."
         )
     if cls == "namespaced_safe":
-        return f"Hash {h} is shared by namespaced mods on disjoint match ranges ({rtxt}); no action."
+        return f"Hash {h} is shared by namespaced mods with different exact match filters ({rtxt}); no action."
     if cls == "range_disjoint":
-        return f"Hash {h} is shared on disjoint match ranges ({rtxt}); no draw overlaps, no action."
+        return (
+            f"Hash {h} is shared with different exact match_first_index/match_index_count filters ({rtxt}); "
+            "no draw matches both, no action."
+        )
     return f"Hash {h} only collides between variants of one NRMM group (only one is active); ignore."
 
 
