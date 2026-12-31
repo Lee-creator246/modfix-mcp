@@ -65,9 +65,11 @@ def test_candidates_case_insensitive_and_same_basename(tmp_path: Path) -> None:
     assert matches & {"case_insensitive_path", "same_basename"}
 
     r2 = find_missing_file_candidates(mod, mod, "Texture\\BodyDiffuse.dds")
-    assert r2["candidates"][0]["path"] == "Buffer/BodyDiffuse.dds"
+    # On case-insensitive file systems (Windows) "buffer" and "Buffer" are one folder, so the
+    # on-disk spelling of the folder depends on which was created first: compare case-insensitively.
+    assert r2["candidates"][0]["path"].lower() == "buffer/bodydiffuse.dds"
     assert r2["candidates"][0]["match"] == "same_basename"
-    assert r2["candidates"][0]["suggested_filename"] == "Buffer\\BodyDiffuse.dds"
+    assert r2["candidates"][0]["suggested_filename"].lower() == "buffer\\bodydiffuse.dds"
     assert "candidate" in r2["hint"]
 
 

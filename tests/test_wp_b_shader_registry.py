@@ -292,9 +292,9 @@ def test_mod_level_remap_returns_patch_operations_for_siblings(tmp_path: Path, r
     mod = tmp_path / "ModX"
     (mod / "parts").mkdir(parents=True)
     entry = _so("Dec", H_DEC, "9301")
-    (mod / "main.ini").write_text(entry, encoding="utf-8")
+    (mod / "main.ini").write_text(entry, encoding="utf-8", newline="")
     sib_text = "[TextureOverrideP]\nhash = cccc000000000002\nif vs == 9301\nendif\n"
-    (mod / "parts" / "p.ini").write_text(sib_text, encoding="utf-8")
+    (mod / "parts" / "p.ini").write_text(sib_text, encoding="utf-8", newline="")
     (mod / "DISABLED_old.ini").write_text("[CommandListD]\nif vs == 9301\nendif\n", encoding="utf-8")
 
     res = plan_canonical_remap_for_mod(mod, "main.ini", entry, reg)

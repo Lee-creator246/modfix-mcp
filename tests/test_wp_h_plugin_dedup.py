@@ -36,7 +36,8 @@ def _write(root: Path, files: dict[str, str | bytes]) -> Path:
         if isinstance(content, bytes):
             p.write_bytes(content)
         else:
-            p.write_text(content, encoding="utf-8")
+            # newline="" keeps LF on Windows so folder copies stay byte-identical to zip members.
+            p.write_text(content, encoding="utf-8", newline="")
     return root
 
 
