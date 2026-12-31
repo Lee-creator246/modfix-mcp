@@ -373,39 +373,149 @@ def _is_within(child: Path, parent: Path) -> bool:
         return False
 
 
-def _compact_report(ctx: ModfixContext, report: dict[str, Any]) -> dict[str, Any]:
-    """Keep the response under the soft budget; full report goes to the evidence store."""
-    encoded = json.dumps(report, ensure_ascii=False).encode("utf-8")
-    if len(encoded) <= RESPONSE_SOFT_BUDGET:
+_VERDICT_RANK: dict[str, int] = {
+    "blocked_drm": 0,
+    "host_frozen": 1,
+    "needs_human_confirm": 2,
+    "needs_runtime_evidence": 3,
+    "auto_fixable": 4,
+    "healthy": 5,
+}
+_STATUS_RANK: dict[str, int] = {"CRIT": 0, "WARN": 1, "OK": 2}
+_SEVERITY_RANK: dict[str, int] = {"ignore": 0, "info": 1, "low": 2, "medium": 3, "high": 4}
+_COMPACT_COLLISION_LIMIT = 20
+_COMPACT_TOP_ISSUE_CHARS = 160
+_SLIM_MOD_FIELDS = (
+    "mod_name",
+    "ledger_key",
+    "verdict",
+    "status",
+    "audit",
+    "conflict_count",
+    "collision_risk_classes",
+    "top_issue",
+)
+
+
+def _json_size(obj: Any) -> int:
+    return len(json.dumps(obj, ensure_ascii=False).encode("utf-8"))
+
+
+def rank_collision_hashes(collisions: dict[str, Any]) -> list[str]:
+    """Colliding hashes ordered by pass-8 severity, then mod count, then file count, then hash."""
+
+    def key(h: str) -> tuple[int, int, int, str]:
+        info = collisions.get(h) or {}
+        sev = info.get("severity")
+        # Unclassified records (pass 8 not run) rank like "medium": they count as actionable.
+        rank = _SEVERITY_RANK.get(sev, 0) if sev else _SEVERITY_RANK["medium"]
+        files = info.get("files") or []
+        return (-rank, -int(info.get("mod_count") or 0), -len(files), h)
+
+    return sorted(collisions, key=key)
+
+
+def _mod_rank(m: dict[str, Any]) -> tuple[int, int, str]:
+    status = m.get("status")
+    s_rank = _STATUS_RANK.get(status, 3) if status else 0
+    return (s_rank, _VERDICT_RANK.get(str(m.get("verdict")), 6), str(m.get("ledger_key") or m.get("mod_name") or ""))
+
+
+def _slim_mod(m: dict[str, Any]) -> dict[str, Any]:
+    out = {k: m[k] for k in _SLIM_MOD_FIELDS if k in m}
+    ti = out.get("top_issue")
+    if isinstance(ti, str) and len(ti) > _COMPACT_TOP_ISSUE_CHARS:
+        out["top_issue"] = ti[: _COMPACT_TOP_ISSUE_CHARS - 1] + "\u2026"
+    return out
+
+
+def _shrink_tail(compact: dict[str, Any]) -> None:
+    """Last resort when even zero mod rows overflow: trim the bounded summary blocks."""
+    hrs = compact.get("hash_risk_summary")
+    if isinstance(hrs, dict):
+        hrs = dict(hrs)
+        for k in ("top_hashes", "shared_component_hashes_outside_collisions"):
+            if isinstance(hrs.get(k), list):
+                hrs[k] = hrs[k][:3]
+        compact["hash_risk_summary"] = hrs
+    dup = compact.get("duplicate_copies")
+    if isinstance(dup, dict):
+        compact["duplicate_copies"] = {
+            k: v for k, v in dup.items() if isinstance(v, (bool, int, float, str)) or v is None
+        }
+        compact["duplicate_copies"]["compacted"] = True
+    compact["hash_collisions_top"] = dict(list(compact.get("hash_collisions_top", {}).items())[:5])
+
+
+def compact_batch_report(
+    ctx: ModfixContext,
+    report: dict[str, Any],
+    *,
+    budget: int = RESPONSE_SOFT_BUDGET,
+) -> dict[str, Any]:
+    """Budget guard for both ``mod_batch_audit`` paths (AGENTS.md invariant 3).
+
+    A report that fits ``budget`` is returned unchanged. Otherwise the full report (plus a
+    pageable ``hash_collision_rows`` list) is saved to the evidence store and a compact view
+    is returned: every scalar and summary block, ``verdict_counts``, ``hash_risk_summary``,
+    ``duplicate_copies``, the top colliding hashes (hash -> file count, ranked by severity),
+    the most urgent mods (slim rows) and ``full_report_evidence_id``. This avoids the
+    envelope's blind projection, which would keep only scalars.
+    """
+    if _json_size(report) <= budget:
         return report
-    ref = ctx.evidence.persist("mod_batch_audit_full", report)
-    order = {"CRIT": 0, "WARN": 1, "OK": 2}
-    ranked = sorted(report["mods"], key=lambda m: (order.get(m["status"], 3), m["ledger_key"]))
-    slim_fields = ("ledger_key", "verdict", "status", "audit", "top_issue")
-    collisions = report.get("hash_collisions", {})
+    collisions = report.get("hash_collisions") or {}
+    ranked_hashes = rank_collision_hashes(collisions)
+    persisted = dict(report)
+    persisted["hash_collision_rows"] = [{"hash": h, **(collisions.get(h) or {})} for h in ranked_hashes]
+    ref = ctx.evidence.persist("mod_batch_audit_full", persisted)
+
+    mods = list(report.get("mods") or [])
+    ranked = sorted(mods, key=_mod_rank)
     compact = {k: v for k, v in report.items() if k not in ("mods", "hash_collisions", "core_lib_audit")}
-    compact["core_lib_audit"] = {
-        "freeze_mod_writes": bool((report.get("core_lib_audit") or {}).get("freeze_mod_writes"))
-    }
+    if "core_lib_audit" in report:
+        compact["core_lib_audit"] = {
+            "freeze_mod_writes": bool((report.get("core_lib_audit") or {}).get("freeze_mod_writes"))
+        }
     compact["hash_collisions_top"] = {
-        h: len(info.get("files", [])) for h, info in list(collisions.items())[:20]
+        h: len((collisions.get(h) or {}).get("files", [])) for h in ranked_hashes[:_COMPACT_COLLISION_LIMIT]
     }
-    compact["mods_total"] = len(report["mods"])
+    compact["hash_collisions_truncated"] = len(ranked_hashes) > _COMPACT_COLLISION_LIMIT
+    compact["mods_total"] = len(mods)
     compact["full_report_evidence_id"] = ref.evidence_id
     compact["hint"] = (
-        f"Full per-mod list: evidence_query(evidence_id='{ref.evidence_id}', list_key='mods', offset=0, limit=50)"
+        f"Full report: evidence_query(evidence_id='{ref.evidence_id}', list_key='mods', offset=0, limit=50); "
+        "colliding hashes (ranked, with entries/advice): list_key='hash_collision_rows'"
     )
+    inc_src = report.get("incremental")
     limit = _COMPACT_MOD_LIMIT
+    tail_shrunk = False
     while True:
-        compact["mods"] = [{k: m.get(k) for k in slim_fields} for m in ranked[:limit]]
+        compact["mods"] = [_slim_mod(m) for m in ranked[:limit]]
         compact["mods_truncated"] = len(ranked) > limit
-        inc = dict(report["incremental"])
-        inc["skipped_unchanged"] = inc.get("skipped_unchanged", [])[: max(limit, 0)]
-        compact["incremental"] = inc
-        size = len(json.dumps(compact, ensure_ascii=False).encode("utf-8"))
-        if size <= RESPONSE_SOFT_BUDGET or limit == 0:
+        if isinstance(inc_src, dict):
+            inc = dict(inc_src)
+            inc["skipped_unchanged"] = list(inc.get("skipped_unchanged", []))[: max(limit, 0)]
+            compact["incremental"] = inc
+        if _json_size(compact) <= budget:
             return compact
-        limit //= 2
+        if limit > 0:
+            limit //= 2
+            continue
+        if tail_shrunk:
+            return compact
+        _shrink_tail(compact)
+        tail_shrunk = True
+
+
+def batch_duplicate_copies(mods_root: Path, rules_root: Path | None) -> dict[str, Any]:
+    """Same ``duplicate_copies`` block as ``orchestrator.diagnose_mods_batch``."""
+    from .plugin_dedup import find_duplicate_copies, summarize_duplicate_copies
+
+    try:
+        return summarize_duplicate_copies(find_duplicate_copies(mods_root, rules_root=rules_root))
+    except OSError as exc:
+        return {"error": f"duplicate_copies_unavailable: {exc}"}
 
 
 def run_ledger_batch_audit(
@@ -549,6 +659,7 @@ def run_ledger_batch_audit(
             "step_count": step_count,
             "conflict_count": len(mod_coll),
             "colliding_hashes": mod_coll,
+            "collision_risk_classes": mod_risk["risk_classes"],
             "top_issue": top_issue,
             "issue_codes": all_codes,
         }
@@ -597,6 +708,7 @@ def run_ledger_batch_audit(
         "hash_collision_count": conflict_rep.get("hash_collision_count", 0),
         "hash_collisions": collisions,
         "hash_risk_summary": conflict_rep.get("hash_risk_summary"),
+        "duplicate_copies": batch_duplicate_copies(mods_p, getattr(ctx, "rules_root", None)),
         "mod_count": len(mods_out),
         "verdict_counts": verdict_counts,
         "batch_summary": summary,
@@ -617,4 +729,4 @@ def run_ledger_batch_audit(
         },
         "mods": mods_out,
     }
-    return _compact_report(ctx, report)
+    return compact_batch_report(ctx, report)

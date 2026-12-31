@@ -297,3 +297,91 @@ def test_cli_batch_incremental_and_force(tmp_path: Path, capsys) -> None:
     assert cli_main([*base, "--incremental", "--force"]) == 0
     out3 = json.loads(capsys.readouterr().out)
     assert out3["incremental"]["counts"] == {"forced": 1}
+
+
+# ---------------------------------------------------------------- review-fix: parity + 16 KB budget
+
+
+def _colliding_library(tmp_path: Path, n_mods: int = 200, n_hashes: int = 150) -> Path:
+    """n_mods synthetic mods; hashes 0..n_hashes-1 are each shared by two mods."""
+    mods = tmp_path / "Mods"
+    for i in range(n_mods):
+        secs = []
+        for k in range(3):
+            slot = (i * 3 + k) % (n_mods * 3 - n_hashes)
+            secs.append(f"[TextureOverrideFakeBulk{i}_{k}]\nhash = {slot:08x}\nmatch_first_index = 0\n")
+        _mk_mod(mods, f"FakeBulkMod_{i:03d}", "".join(secs))
+    return mods
+
+
+def test_incremental_rows_match_default_path_blocks(tmp_path: Path) -> None:
+    mods = tmp_path / "Mods"
+    _mk_mod(mods, "FakeA", COLLIDE_INI)
+    _mk_mod(mods, "FakeB", COLLIDE_INI.replace("FakeShared", "FakeShared2"))
+    _mk_mod(mods, "FakeA - Copy", COLLIDE_INI)  # exact duplicate folder of FakeA
+    ctx = ModfixContext(state_root=tmp_path / ".modfix", session_id="s_parity")
+
+    default = _batch(ctx, mods)
+    inc = _batch(ctx, mods, incremental=True)
+    assert "duplicate_copies" in inc
+    assert inc["duplicate_copies"] == default["duplicate_copies"]
+    d_rows = {m["mod_name"]: m for m in default["mods"]}
+    for row in inc["mods"]:
+        assert row["collision_risk_classes"] == d_rows[row["mod_name"]]["collision_risk_classes"]
+    assert any(r["collision_risk_classes"] for r in inc["mods"])
+
+    # Skipped (unchanged) mods still carry the fresh per-run risk classes.
+    again = _batch(ctx, mods, incremental=True)
+    for row in again["mods"]:
+        assert row["collision_risk_classes"] == d_rows[row["mod_name"]]["collision_risk_classes"]
+
+
+def test_default_batch_large_library_is_compacted_not_envelope_truncated(tmp_path: Path) -> None:
+    mods = _colliding_library(tmp_path)
+    ctx = ModfixContext(state_root=tmp_path / ".modfix", session_id="s_big_default")
+    res = ctx.invoke("mod_batch_audit", {"mods_root": str(mods), "game_id": "zzmi"})
+    assert res["ok"] is True
+    assert res["truncated"] is False  # no blind envelope projection
+    data = res["data"]
+    assert len(json.dumps(data, ensure_ascii=False).encode("utf-8")) <= 16 * 1024
+    assert "resource_constraint" not in data
+    assert data["mod_count"] == 200 and data["mods_total"] == 200 and data["mods_truncated"] is True
+    assert data["hash_collision_count"] == 150
+    assert sum(data["verdict_counts"].values()) == 200
+    assert data["hash_risk_summary"]["collision_count"] == 150
+    assert "duplicate_copies" in data
+    assert 0 < len(data["hash_collisions_top"]) <= 20
+    assert data["hash_collisions_truncated"] is True
+    assert {"mod_name", "verdict", "collision_risk_classes"} <= set(data["mods"][0])
+    ev = data["full_report_evidence_id"]
+    q = ctx.invoke("evidence_query", {"evidence_id": ev, "list_key": "mods", "offset": 0, "limit": 5})
+    assert q["ok"] is True and q["data"]["total_rows"] == 200
+    q2 = ctx.invoke(
+        "evidence_query",
+        {"evidence_id": ev, "list_key": "hash_collision_rows", "offset": 0, "limit": 3, "fields": ["hash", "files"]},
+    )
+    assert q2["ok"] is True and q2["data"]["total_rows"] == 150
+
+
+def test_incremental_large_colliding_library_stays_within_budget(tmp_path: Path) -> None:
+    mods = _colliding_library(tmp_path)
+    ctx = ModfixContext(state_root=tmp_path / ".modfix", session_id="s_big_inc")
+    for _ in range(2):  # first run audits, second skips
+        res = ctx.invoke("mod_batch_audit", {"mods_root": str(mods), "game_id": "zzmi", "incremental": True})
+        assert res["ok"] is True and res["truncated"] is False
+        data = res["data"]
+        assert len(json.dumps(data, ensure_ascii=False).encode("utf-8")) <= 16 * 1024
+        assert data["mods_total"] == 200 and "duplicate_copies" in data
+        assert data["hash_collision_count"] == 150 and data["hash_collisions_truncated"] is True
+
+
+def test_compact_ranks_collisions_by_severity_then_mod_count() -> None:
+    from modfix_mcp.verified_ledger import rank_collision_hashes
+
+    coll = {
+        "aaaa0001": {"files": ["a", "b"], "severity": "ignore", "mod_count": 9},
+        "aaaa0002": {"files": ["a", "b"], "severity": "medium", "mod_count": 2},
+        "aaaa0003": {"files": ["a", "b", "c"], "severity": "medium", "mod_count": 3},
+        "aaaa0004": {"files": ["a", "b", "c", "d"]},  # unclassified -> by file count
+    }
+    assert rank_collision_hashes(coll) == ["aaaa0003", "aaaa0002", "aaaa0004", "aaaa0001"]

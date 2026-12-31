@@ -14,7 +14,7 @@ from ..orchestrator import diagnose_and_plan_mod, diagnose_mods_batch
 from ..registry import ToolSpec
 from ..structure_audit import audit_mod_folder_structure
 from ..text_codec import decode_text_lenient
-from ..verified_ledger import run_ledger_batch_audit
+from ..verified_ledger import compact_batch_report, run_ledger_batch_audit
 
 if TYPE_CHECKING:
     from ..server import ModfixContext
@@ -353,7 +353,7 @@ def register(ctx: ModfixContext) -> None:
                 cooldown_hours=cooldown_hours,
                 force=force,
             )
-        return diagnose_mods_batch(
+        report = diagnose_mods_batch(
             ctx,
             mods_root=mods_root,
             game_id=game_id,
@@ -364,6 +364,9 @@ def register(ctx: ModfixContext) -> None:
             patch_release_utc=patch_release_utc,
             cooldown_hours=cooldown_hours,
         )
+        # Over-budget reports are saved to the evidence store and returned compact
+        # (counts, top collisions/mods, full_report_evidence_id); small ones are unchanged.
+        return compact_batch_report(ctx, report)
 
     ctx.registry.register(
         ToolSpec(
@@ -435,7 +438,9 @@ def register(ctx: ModfixContext) -> None:
                 "Optional incremental=true skips mods whose active INIs (path+size+mtime) are unchanged since they were last "
                 "verified (no error-level findings), and adds an OK/WARN/CRIT summary with deltas vs the previous run; "
                 "force=true re-audits every mod. Read-only on user mods: the only write is the tool's own "
-                "verified_mods_ledger.json under the .modfix state root (never inside Mods/)."
+                "verified_mods_ledger.json under the .modfix state root (never inside Mods/). "
+                "Reports over the 16 KB budget are saved to the evidence store and returned compact "
+                "(counts, top collisions/mods, full_report_evidence_id)."
             ),
             input_schema={
                 "type": "object",
