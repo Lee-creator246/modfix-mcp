@@ -9,6 +9,7 @@ from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
 from ..contracts import ToolFamily
+from ..efmi_rules import lint_merged_skeleton_section
 from ..keybind_engine import audit_mod_keybinds
 from ..native_bridge import parse_ini_cst, render_ini_cst
 from ..registry import ToolSpec
@@ -563,19 +564,10 @@ def register(ctx: ModfixContext) -> None:
 
             # --- EFMI declarative rules ---
             if game_id == "efmi":
-                intel_rule = rules.get("gpu_vendor_rules", {}).get("intel", {})
-                target_sec = intel_rule.get("section", "ResourceMergedSkeletonDataRW").lower()
-                if sec_low == target_sec and any(
-                    kv["key"].lower() == "type" and kv["value"].strip().lower() == "rwbuffer"
-                    for kv in kvs
-                ):
-                    sev = "error" if gpu_vendor == "intel" else "warning"
-                    add_diag(
-                        sev,
-                        "EFMI_INTEL_RWSTRUCTUREDBUFFER",
-                        start,
-                        "EFMI ALPHA-13+ requires `type = RWStructuredBuffer` + `stride = 16` for Intel GPU compatibility.",
-                    )
+                # EFMI 1.5.1: MergedSkeleton UAV must be RWStructuredBuffer + stride 16 on every vendor.
+                diags.extend(
+                    lint_merged_skeleton_section(doc, sec, rules, file_rel=file_rel, gpu_vendor=gpu_vendor)
+                )
 
                 nvidia_rule = rules.get("gpu_vendor_rules", {}).get("nvidia", {})
                 nv_sec = nvidia_rule.get("section", "ResourceConfigWithBones").lower()

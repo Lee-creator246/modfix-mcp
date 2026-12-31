@@ -20,6 +20,7 @@ from ..blender_templates import (
 from ..contracts import GameId, PatchOperation, PatchPlan, ToolFamily
 from ..cst_engine import comment_out_line, rebuild_kv_line, render_cst_raw_lines
 from ..dds_inspect import DXGI_NAME_TO_ID
+from ..efmi_rules import MERGED_SKELETON_FIX_OP, plan_merged_skeleton_buffer_edits
 from ..external_tools import discover_blender_installations, resolve_external_tool
 from ..keybind_engine import (
     remap_report_unknowns,
@@ -221,6 +222,14 @@ def _apply_cst_op(
                     raw_out[type_idx] = raw_out[type_idx] + f"{indent}stride{sep}16{eol}"
         if changed:
             desc = "Upgraded ResourceMergedSkeletonDataRW to RWStructuredBuffer stride=16 (EFMI ALPHA-13 Intel fix)"
+
+    elif op_name == MERGED_SKELETON_FIX_OP:
+        ms_rules = _load_game_rules(rules_root, "efmi") if rules_root is not None else None
+        ms_edits, ms_desc = plan_merged_skeleton_buffer_edits(doc, ms_rules)
+        for idx, new_raw in ms_edits.items():
+            raw_out[idx] = new_raw
+        if ms_edits:
+            changed, desc = True, ms_desc
 
     elif op_name == "fix_gi_face_this":
         count = 0
