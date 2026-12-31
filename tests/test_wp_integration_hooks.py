@@ -197,3 +197,25 @@ def test_batch_audit_hash_risk_classes_and_duplicate_copies(tmp_path: Path) -> N
     assert data["hash_risk_summary"]["by_class"]["co_deploy_risk"] >= 1
     assert data["duplicate_copies"]
     assert "HUDControl" in json.dumps(data["duplicate_copies"])
+
+
+def test_confirm_required_plans_are_not_advertised_as_p1_auto(tmp_path: Path) -> None:
+    """Review P2: a staged plan with requires_human_confirm must be a P2_CONFIRM step."""
+    from modfix_mcp.orchestrator import diagnose_and_plan_mod
+
+    mod_dir = tmp_path / "Mods" / "_MANAGED_" / "group_1" / "ModA"
+    mod_dir.mkdir(parents=True)
+    backup = (
+        "namespace = fake\\moda\n[ShaderOverrideX]\nhash = 1111222233334444\n"
+        "filter_index = 202\nallow_duplicate_hash = overrule\n"
+    )
+    (mod_dir / "mod.ini_managed_backup").write_text(backup, encoding="utf-8")
+    (mod_dir / "mod.ini").write_text(backup.replace("= overrule", "= true"), encoding="utf-8")
+    ctx = _ctx(tmp_path)
+    for staged in (True, False):
+        rep = diagnose_and_plan_mod(ctx, str(mod_dir), game_id="efmi", auto_stage_plans=staged)
+        nrmm_steps = [s for s in rep["playbook_steps"] if "restore_nrmm_overrule" in json.dumps(s)]
+        assert nrmm_steps, rep["playbook_steps"]
+        for s in nrmm_steps:
+            assert s["priority"] == "P2_CONFIRM" and s["risk_tier"] == "needs_human_confirm"
+            assert "human_confirmed" not in s["recommended_args"]

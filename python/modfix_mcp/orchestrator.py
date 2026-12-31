@@ -48,6 +48,9 @@ _LINT_RULE_TO_INI_OP: dict[str, str] = {
     "NRMM_ERROR_MARKER_VS_BACKUP": "restore_nrmm_overrule",
 }
 
+# Ops whose plans always carry requires_human_confirm: never advertise them as P1_AUTO.
+_CONFIRM_REQUIRED_INI_OPS: frozenset[str] = frozenset({"restore_nrmm_overrule"})
+
 _LOSSLESS_SRGB_PAIRS: set[frozenset[str]] = {
     frozenset({"BC1_UNORM", "BC1_UNORM_SRGB"}),
     frozenset({"BC2_UNORM", "BC2_UNORM_SRGB"}),
@@ -543,32 +546,41 @@ def diagnose_and_plan_mod(
                             "unified_diff_preview": plan["unified_diff"][:1200],
                         }
                     )
+                    plan_needs_confirm = bool(plan["requires_human_confirm"])
+                    step_prio = "P2_CONFIRM" if plan_needs_confirm else "P1_AUTO"
+                    step_kind = "needs_human_confirm" if plan_needs_confirm else "auto_fixable"
+                    # Confirm-required plans keep only plan_id: tx_apply_patch refuses them until the
+                    # caller passes human_confirmed=true after the user has reviewed the diff.
+                    step_args: dict[str, Any] = {"plan_id": plan["plan_id"]}
                     if file_hash_map:
                         add_step(
-                            "P1_AUTO",
+                            step_prio,
                             "hash_migration",
-                            "auto_fixable",
+                            step_kind,
                             f"{rel_ini}: {len(file_hash_map)} outdated hash(es) matched catalog migrations.",
                             "tx_apply_patch",
-                            {"plan_id": plan["plan_id"]},
+                            step_args,
                             "Pre-staged lossless CST hash migration ready for atomic apply + verify_static_gate.",
                         )
                     ini_only_ops = [op for op in auto_ops if op != "migrate_hashes"]
                     if ini_only_ops:
                         add_step(
-                            "P1_AUTO",
+                            step_prio,
                             "ini_patch",
-                            "auto_fixable",
+                            step_kind,
                             f"{rel_ini}: {len(ini_only_ops)} static INI rule fix(es) staged ({', '.join(ini_only_ops)}).",
                             "tx_apply_patch",
-                            {"plan_id": plan["plan_id"]},
+                            step_args,
                             "Lossless CST patch preserves BOM, CRLF, inline `;`, and ShaderRegex blocks.",
                         )
             else:
+                ops_need_confirm = any(op in _CONFIRM_REQUIRED_INI_OPS for op in auto_ops)
                 add_step(
-                    "P1_AUTO" if not host_freeze else "P4_MANUAL",
+                    "P4_MANUAL" if host_freeze else ("P2_CONFIRM" if ops_need_confirm else "P1_AUTO"),
                     cat,
-                    "auto_fixable" if not host_freeze else "manual_host_action",
+                    "manual_host_action"
+                    if host_freeze
+                    else ("needs_human_confirm" if ops_need_confirm else "auto_fixable"),
                     f"{rel_ini}: Recommended CST operations: {', '.join(auto_ops)}",
                     "patch_plan_ini",
                     {
