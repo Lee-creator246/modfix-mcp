@@ -131,6 +131,11 @@ def load_env_rules(rules_root: Path | str | None) -> dict[str, Any]:
     }
 
 
+def is_disabled_name(name: str) -> bool:
+    """3DMigoto ``exclude_recursive = DISABLED*`` semantics: case-insensitive name prefix."""
+    return name.upper().startswith("DISABLED")
+
+
 def _game_matches(games: Any, game_id: str) -> bool:
     if not games:
         return True
@@ -152,6 +157,19 @@ class _DirInfo:
     has_ini_subtree: bool = False
     has_script_direct: bool = False
     has_script_subtree: bool = False
+    # DISABLED* single files are skipped like DISABLED* folders (AGENTS.md invariant #5);
+    # a disabled .ini still shows the folder is a mod folder (not a tool / loose DLL).
+    disabled_files: list[str] = field(default_factory=list)
+    has_disabled_ini_direct: bool = False
+    has_disabled_ini_subtree: bool = False
+
+    @property
+    def has_mod_ini_direct(self) -> bool:
+        return self.has_ini_direct or self.has_disabled_ini_direct
+
+    @property
+    def has_mod_ini_subtree(self) -> bool:
+        return self.has_ini_subtree or self.has_disabled_ini_subtree
 
 
 @dataclass
@@ -176,7 +194,7 @@ def walk_mods_root(
     script_exts: list[str],
     exclude_abs: list[Path] | None = None,
 ) -> ModsTree:
-    """Walk ``mods_root`` once, skipping DISABLED* folders, manager markers and noise dirs."""
+    """Walk ``mods_root`` once, skipping DISABLED* folders and files, manager markers and noise dirs."""
     markers_low = [m.lower() for m in markers if m]
     never_low = {d.lower() for d in never_descend}
     script_set = {e.lower() for e in script_exts}
@@ -197,7 +215,7 @@ def walk_mods_root(
         keep: list[str] = []
         for d in sorted(dnames):
             d_rel = _rel_join(rel, d)
-            if d.upper().startswith("DISABLED"):
+            if is_disabled_name(d):
                 continue
             if d.lower() in never_low:
                 continue
@@ -210,6 +228,11 @@ def walk_mods_root(
         for f in sorted(fnames):
             f_rel = _rel_join(rel, f)
             if any(m in f_rel.lower() for m in markers_low):
+                continue
+            if is_disabled_name(f):
+                info.disabled_files.append(f)
+                if os.path.splitext(f.lower())[1] == ".ini":
+                    info.has_disabled_ini_direct = True
                 continue
             info.files.append(f)
             low = f.lower()
@@ -226,10 +249,16 @@ def walk_mods_root(
         info = dirs[rel]
         info.has_ini_subtree = info.has_ini_subtree or info.has_ini_direct
         info.has_script_subtree = info.has_script_subtree or info.has_script_direct
+        info.has_disabled_ini_subtree = (
+            info.has_disabled_ini_subtree or info.has_disabled_ini_direct
+        )
         if rel:
             parent = dirs.get(_parent_rel(rel))
             if parent is not None:
                 parent.has_ini_subtree = parent.has_ini_subtree or info.has_ini_subtree
+                parent.has_disabled_ini_subtree = (
+                    parent.has_disabled_ini_subtree or info.has_disabled_ini_subtree
+                )
                 parent.has_script_subtree = parent.has_script_subtree or info.has_script_subtree
     return ModsTree(root=mods_root, dirs=dirs, ini_files=sorted(ini_files))
 
@@ -275,8 +304,11 @@ def _find_builtin_copies(
             continue
         any_dir = True
         for p in sorted(bdir.rglob("*")):
-            if p.is_file() and _lib_matches_name(lib, p.name.lower()):
-                found.append(str(p))
+            if not p.is_file() or not _lib_matches_name(lib, p.name.lower()):
+                continue
+            if any(is_disabled_name(part) for part in p.relative_to(bdir).parts):
+                continue  # a disabled builtin copy is not loaded by 3DMigoto
+            found.append(str(p))
     return found, any_dir
 
 
@@ -437,7 +469,7 @@ def audit_foreign_content(
             continue
         info = tree.dirs[rel]
         vcs_present, strong, markers = _is_source_repo(info, tree, rules)
-        if strong or (vcs_present and not info.has_ini_subtree):
+        if strong or (vcs_present and not info.has_mod_ini_subtree):
             add(
                 "source_repo",
                 "MODS_SOURCE_REPO",
@@ -461,9 +493,9 @@ def audit_foreign_content(
             )
         parent = tree.dirs.get(_parent_rel(rel))
         if (
-            not info.has_ini_subtree
+            not info.has_mod_ini_subtree
             and info.has_script_subtree
-            and (parent is None or parent.rel == "" or not parent.has_ini_direct)
+            and (parent is None or parent.rel == "" or not parent.has_mod_ini_direct)
         ):
             add(
                 "tool_folder",
@@ -487,7 +519,7 @@ def audit_foreign_content(
             f_rel = _rel_join(rel, f)
             if ext == ".dll":
                 if low in proxy:
-                    if info.has_ini_direct:
+                    if info.has_mod_ini_direct:
                         add(
                             "custom_dll_in_mod",
                             "MODS_PROXY_DLL_INSIDE_MOD",
@@ -519,7 +551,7 @@ def audit_foreign_content(
                         False,
                     )
                     continue
-                if not in_claim and not info.has_ini_direct:
+                if not in_claim and not info.has_mod_ini_direct:
                     add(
                         "foreign_dll",
                         "MODS_FOREIGN_DLL",

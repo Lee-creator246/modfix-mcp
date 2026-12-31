@@ -337,3 +337,94 @@ def test_efmi_outlinezero_core_missing_is_unknown(tmp_path: Path) -> None:
     _ini(mods / "OutlineZero_v1.0.2" / "mod.ini")
     data = _audit(tmp_path, game_id="efmi", mods_root=str(mods))
     assert _compat(data)["status"] == "unknown_core_file_missing"
+
+
+# ------------------------------------------------------------------ DISABLED* single files (invariant #5)
+
+
+def test_disabled_proxy_and_foreign_files_are_skipped_any_case_any_depth(tmp_path: Path) -> None:
+    mods = tmp_path / "Mods"
+    _ini(mods / "GoodMod" / "mod.ini")
+    (mods / "ReShadePack").mkdir(parents=True)
+    (mods / "ReShadePack" / "DISABLED_dxgi.dll").write_bytes(b"MZfake")  # user-disabled proxy
+    (mods / "disabled_vulkan-1.dll").write_bytes(b"MZfake")  # root, lower-case prefix
+    (mods / "Deep" / "a" / "b").mkdir(parents=True)
+    (mods / "Deep" / "a" / "b" / "Disabled-d3d11.dll").write_bytes(b"MZfake")
+    (mods / "Deep" / "a" / "disabled_sub" / "x").mkdir(parents=True)
+    (mods / "Deep" / "a" / "disabled_sub" / "x" / "dxgi.dll").write_bytes(b"MZfake")
+    (mods / "ZML").mkdir()
+    (mods / "ZML" / "DISABLED_zml_core.dll").write_bytes(b"MZfake")
+    (mods / "Loose").mkdir()
+    (mods / "Loose" / "DISABLED_native.dll").write_bytes(b"MZfake")
+    (mods / "DISABLED_run_me.bat").write_text("@echo off\n", encoding="utf-8")
+    (mods / "OldTools").mkdir()
+    (mods / "OldTools" / "DISABLED_fix.ps1").write_text("Write-Host 1\n", encoding="utf-8")
+
+    before = {p: p.read_bytes() for p in mods.rglob("*") if p.is_file()}
+    data = _audit(tmp_path, game_id="efmi", mods_root=str(mods))
+    after = {p: p.read_bytes() for p in mods.rglob("*") if p.is_file()}
+    assert before == after  # read-only, nothing renamed back
+
+    assert data["foreign_content"] == [], data["foreign_content"]
+    assert data["foreign_content_counts"] == {}
+    assert data["freeze_mod_writes"] is False
+    assert data["freeze_reasons"] == []
+
+
+def test_disabled_singleton_ini_copies_are_not_counted(tmp_path: Path) -> None:
+    mods = tmp_path / "Mods"
+    _ini(mods / "A" / "RabbitFX.ini")
+    _ini(mods / "B" / "disabled_RabbitFX.ini")  # user disabled the second copy
+    _ini(mods / "C" / "lib" / "DISABLED_RabbitFX.ini")
+    _ini(mods / "D" / "Disabled_ORFix.ini")  # any-copy lib, but disabled
+    _ini(mods / "E" / "x" / "DISABLED_Old" / "ORFix.ini")  # inside a DISABLED folder at depth
+    data = _audit(tmp_path, game_id="gimi", mods_root=str(mods))
+    assert data["singleton_violations"] == {}, data["singleton_findings"]
+    assert data["singleton_findings"] == []
+    assert data["freeze_mod_writes"] is False
+
+    # Re-enabling the second copy brings the duplicate back (control).
+    _ini(mods / "B" / "RabbitFX.ini")
+    data2 = _audit(tmp_path, game_id="gimi", mods_root=str(mods))
+    assert set(data2["singleton_violations"]) == {"rabbitfx"}
+    files = data2["singleton_violations"]["rabbitfx"]
+    assert sorted(Path(f).relative_to(mods).as_posix() for f in files) == [
+        "A/RabbitFX.ini",
+        "B/RabbitFX.ini",
+    ]
+    assert "singleton_violations" in data2["freeze_reasons"]
+
+
+def test_disabled_ini_does_not_trigger_core_compat(tmp_path: Path) -> None:
+    loader = tmp_path / "Loader"
+    _ini(loader / "Core" / "EFMI" / "main.ini", "[CommandListX]\nif $current_ps != 1\nendif\n")
+    mods = loader / "Mods"
+    _ini(mods / "Pack" / "DISABLED_OutlineZero.ini")
+    data = _audit(tmp_path, game_id="efmi", mods_root=str(mods), loader_root=str(loader))
+    chk = next(c for c in data["core_compat_checks"] if c["id"] == "efmi_outlinezero_v102")
+    assert chk["status"] == "not_applicable"
+    assert chk["triggered_by"] == []
+
+
+def test_disabled_mod_ini_still_marks_folder_as_mod(tmp_path: Path) -> None:
+    """A mod folder whose only INI the user disabled is still a mod folder, not a tool or loose DLL."""
+    mods = tmp_path / "Mods"
+    (mods / "Char").mkdir(parents=True)
+    _ini(mods / "Char" / "DISABLED_Char.ini")
+    (mods / "Char" / "dxgi.dll").write_bytes(b"MZfake")
+    (mods / "Char" / "helper.dll").write_bytes(b"MZfake")
+    (mods / "Char" / "remap.py").write_text("print(1)\n", encoding="utf-8")
+    data = _audit(tmp_path, game_id="gimi", mods_root=str(mods))
+    by_rel = {(f["category"], f["rel_path"]) for f in data["foreign_content"]}
+    assert by_rel == {("custom_dll_in_mod", "Char/dxgi.dll")}
+    assert data["freeze_mod_writes"] is False
+
+
+def test_disabled_builtin_copy_not_listed_as_builtin_file(tmp_path: Path) -> None:
+    loader = tmp_path / "ZZMI"
+    _ini(loader / "Core" / "ZZMI" / "Libraries" / "DISABLED_SlotFix.ini")
+    mods = loader / "Mods"
+    _ini(mods / "Lib" / "SlotFix.ini")
+    data = _audit(tmp_path, game_id="zzmi", mods_root=str(mods), loader_root=str(loader))
+    fnd = next(f for f in data["singleton_findings"] if f["lib_id"] == "slotfix")
+    assert fnd["builtin_files_found"] == []
