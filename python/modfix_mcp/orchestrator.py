@@ -41,6 +41,9 @@ _LINT_RULE_TO_INI_OP: dict[str, str] = {
     "EFMI_OBSOLETE_BLACK_MOD_FIX": "fix_efmi_remove_black_mod_fix",
     "INI_ANALYSE_OPTIONS_RESIDUAL": "clean_analyse_options",
     "INI_MISSING_FILE_UNUSED": "prune_unused_missing_resources",
+    # Plans under _MANAGED_ carry requires_human_confirm; tx refuses them without human_confirmed.
+    "NRMM_OVERRULE_DOWNGRADE": "restore_nrmm_overrule",
+    "NRMM_ERROR_MARKER_VS_BACKUP": "restore_nrmm_overrule",
 }
 
 _LOSSLESS_SRGB_PAIRS: set[frozenset[str]] = {

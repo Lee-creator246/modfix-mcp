@@ -32,6 +32,7 @@ from ..native_bridge import (
     inspect_dds_bytes,
     parse_ini_cst,
 )
+from ..nrmm_guard import nrmm_idempotency_suffix, plan_restore_nrmm_overrule
 from ..registry import ToolSpec
 from ..shader_registry import (
     load_ignored_markers,
@@ -904,6 +905,15 @@ def register(ctx: ModfixContext) -> None:
                     preconditions.update(rm["sibling_preconditions"])
                     requires_confirm = requires_confirm or rm["requires_human_confirm"]
                 continue
+            if op_name == "restore_nrmm_overrule":
+                nrmm = plan_restore_nrmm_overrule(updated, Path(mod_root) / rel_path, mod_root=mod_root)
+                updated = nrmm["new_text"]
+                if nrmm["description"]:
+                    applied_descs.append(nrmm["description"])
+                preconditions.update(nrmm["extra_preconditions"])
+                plan_unknowns.extend(nrmm["notes"])
+                requires_confirm = requires_confirm or nrmm["requires_human_confirm"]
+                continue
             is_hotfix, hotfix_id = parse_hotfix_op(op_name)
             if is_hotfix:
                 reg = load_shader_registry(ctx.rules_root, game_id)
@@ -970,6 +980,7 @@ def register(ctx: ModfixContext) -> None:
             else ""
         )
         idem_key = f"ini:{game_id}:{'+'.join(sorted(operations))}:{rel_path}:{map_sig}"
+        idem_key += nrmm_idempotency_suffix(operations, orig_sha, Path(mod_root) / rel_path)
 
         diff = ""
         if updated != original:

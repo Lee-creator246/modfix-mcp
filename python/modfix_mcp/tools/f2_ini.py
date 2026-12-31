@@ -12,6 +12,7 @@ from ..contracts import ToolFamily
 from ..efmi_rules import lint_merged_skeleton_section
 from ..keybind_engine import audit_mod_keybinds
 from ..native_bridge import parse_ini_cst, render_ini_cst
+from ..nrmm_guard import lint_against_managed_backup
 from ..registry import ToolSpec
 from ..shader_registry import load_shader_registry, registry_diagnostics
 from ..text_codec import decode_text_bytes, read_text_lenient
@@ -761,6 +762,9 @@ def register(ctx: ModfixContext) -> None:
 
         # --- Authoritative ShaderOverride filter_index registry (non-canonical fi / OutlineZero hijack) ---
         diags.extend(registry_diagnostics(doc, load_shader_registry(ctx.rules_root, game_id), file_rel))
+
+        # --- NRMM managed-rewrite pollution vs `<name>.ini_managed_backup` ---
+        diags.extend(lint_against_managed_backup(mod_root / file_rel, file_rel, active_text=entry["source"]))
 
         return {
             "cst_handle": cst_handle,

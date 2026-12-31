@@ -125,3 +125,27 @@ def test_registry_canonical_remap_through_patch_plan_and_tx(tmp_path: Path) -> N
     cst2 = ctx.invoke("ini_parse_cst", {"mod_root": str(mod_dir), "entry_ini": "main.ini"})["data"]["cst_handle"]
     lint2 = ctx.invoke("ini_lint_static", {"cst_handle": cst2, "game_id": "efmi"})
     assert "SHADER_FI_NONCANONICAL" not in {d["rule_id"] for d in lint2["data"]["diagnostics"]}
+
+
+def test_nrmm_overrule_downgrade_lint_plan_requires_confirm(tmp_path: Path) -> None:
+    mods = tmp_path / "Mods"
+    mod_dir = mods / "_MANAGED_" / "group_1" / "ModA"
+    mod_dir.mkdir(parents=True)
+    backup = "[ShaderOverrideX]\nhash = 1111222233334444\nfilter_index = 202\nallow_duplicate_hash = overrule\n"
+    (mod_dir / "mod.ini_managed_backup").write_text(backup, encoding="utf-8")
+    (mod_dir / "mod.ini").write_text(backup.replace("= overrule", "= true"), encoding="utf-8")
+    ctx = _ctx(tmp_path)
+    cst_h = ctx.invoke("ini_parse_cst", {"mod_root": str(mod_dir), "entry_ini": "mod.ini"})["data"]["cst_handle"]
+    lint = ctx.invoke("ini_lint_static", {"cst_handle": cst_h, "game_id": "efmi"})
+    assert "NRMM_OVERRULE_DOWNGRADE" in {d["rule_id"] for d in lint["data"]["diagnostics"]}
+    plan = ctx.invoke(
+        "patch_plan_ini", {"cst_handle": cst_h, "game_id": "efmi", "operations": ["restore_nrmm_overrule"]}
+    )["data"]
+    assert plan["status"] == "ready" and plan["requires_human_confirm"] is True
+    refused = ctx.invoke("tx_apply_patch", {"plan_id": plan["plan_id"]})["data"]
+    assert refused["status"] != "committed"
+    assert "= true" in (mod_dir / "mod.ini").read_text(encoding="utf-8")
+    ok = ctx.invoke("tx_apply_patch", {"plan_id": plan["plan_id"], "human_confirmed": True})["data"]
+    assert ok["status"] == "committed"
+    assert "allow_duplicate_hash = overrule" in (mod_dir / "mod.ini").read_text(encoding="utf-8")
+    assert (mod_dir / "mod.ini_managed_backup").read_text(encoding="utf-8") == backup
