@@ -231,3 +231,61 @@ def test_idempotency_suffix_changes_with_repollution(tmp_path: Path) -> None:
     os.utime(ini, ns=(2_000_000_000, 2_000_000_000))
     k2 = ng.nrmm_idempotency_suffix([ng.OP_NAME], "ab" * 32, ini)
     assert k1 != k2 and k1.startswith(":nrmmabab")
+
+
+# --- review fix: `;-;`-commented allow_duplicate_hash must not yield the key twice --------
+
+_CO_BACKUP = "\ufeff[ShaderOverrideX]\r\nhash = 01\r\nallow_duplicate_hash = overrule\r\nfilter_index = 5\r\n"
+_CO_FIXED = "\ufeff[ShaderOverrideX]\r\nhash = 01\r\nallow_duplicate_hash = overrule\r\nfilter_index = 5\r\n"
+
+
+def _active_allow_count(text: str) -> int:
+    return sum(
+        1
+        for ln in parse_ini_cst(text)["lines"]
+        if ln["kind"] == "key_value" and ln["key"].lower() == "allow_duplicate_hash"
+    )
+
+
+def test_commented_overrule_is_uncommented_in_place_not_duplicated() -> None:
+    for payload in ("allow_duplicate_hash = overrule", "allow_duplicate_hash = true"):
+        active = f"\ufeff[ShaderOverrideX]\r\nhash = 01\r\n;-; {payload}\r\nfilter_index = 5\r\n"
+        d = ng.diff_against_backup(active, _CO_BACKUP)
+        assert [x["kind"] for x in d["overrule_downgrades"]] == ["commented_out"]
+        assert d["overrule_downgrades"][0]["active_line"] == 3
+        assert d["error_markers"] == []  # not reported a second time as a marker
+        plan = ng.plan_restore_nrmm_overrule(active, "mod.ini", backup_text=_CO_BACKUP)
+        assert plan["new_text"] == _CO_FIXED
+        assert _active_allow_count(plan["new_text"]) == 1
+        r = plan["report"]
+        assert r["uncommented_overrule_keys"] == 1
+        assert r["inserted_overrule_keys"] == 0 and r["restored_marker_lines"] == 0
+        again = ng.plan_restore_nrmm_overrule(plan["new_text"], "mod.ini", backup_text=_CO_BACKUP)
+        assert again["changed"] is False and again["new_text"] == _CO_FIXED
+
+
+def test_commented_overrule_keeps_inline_comment_indent_and_lf() -> None:
+    backup = "[ShaderOverrideX]\nhash = 01\nallow_duplicate_hash = overrule\n"
+    active = "[ShaderOverrideX]\nhash = 01\n  ;-;allow_duplicate_hash=true ; nrmm\n"
+    plan = ng.plan_restore_nrmm_overrule(active, "mod.ini", backup_text=backup)
+    assert plan["new_text"] == "[ShaderOverrideX]\nhash = 01\n  allow_duplicate_hash=overrule ; nrmm\n"
+
+
+def test_commented_copy_next_to_active_key_is_left_alone() -> None:
+    backup = "[ShaderOverrideX]\nhash = 01\nallow_duplicate_hash = overrule\n"
+    active = "[ShaderOverrideX]\nhash = 01\nallow_duplicate_hash = true\n;-; allow_duplicate_hash = overrule\n"
+    d = ng.diff_against_backup(active, backup)
+    assert [x["kind"] for x in d["overrule_downgrades"]] == ["value_changed"]
+    m = d["error_markers"][0]
+    assert m["alignment"] == "superseded_by_active_key" and m["restorable"] is False
+    plan = ng.plan_restore_nrmm_overrule(active, "mod.ini", backup_text=backup)
+    assert _active_allow_count(plan["new_text"]) == 1
+    assert plan["new_text"].endswith("allow_duplicate_hash = overrule\n;-; allow_duplicate_hash = overrule\n")
+
+
+def test_commented_overrule_lint_reports_once(tmp_path: Path) -> None:
+    active = "\ufeff[ShaderOverrideX]\r\nhash = 01\r\n;-; allow_duplicate_hash = overrule\r\nfilter_index = 5\r\n"
+    ini = _managed(tmp_path, active=active, backup=_CO_BACKUP)
+    diags = ng.lint_against_managed_backup(ini, "mod.ini")
+    assert len(diags) == 1
+    assert diags[0]["rule_id"] == "NRMM_OVERRULE_DOWNGRADE" and diags[0]["line"] == 3

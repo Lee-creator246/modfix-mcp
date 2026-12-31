@@ -165,6 +165,7 @@ def _overrule_downgrades(
                     "restorable": True,
                     "_insert_after_line": _insert_anchor(act, act_secs[sec_key]),
                     "_backup_idx": b_idx,
+                    "_sec_key": sec_key,
                 }
             )
             continue
@@ -306,12 +307,94 @@ def _public(items: list[dict[str, Any]]) -> list[dict[str, Any]]:
     return [{k: v for k, v in it.items() if not k.startswith("_")} for it in items]
 
 
+def _allow_marker_payload(ln: dict[str, Any]) -> dict[str, Any] | None:
+    """If `ln` is a `;-;` line commenting out an `allow_duplicate_hash = ...` assignment,
+    return the payload parsed as a CST `key_value` line (no EOL), else None."""
+    if not _is_error_marker_line(ln):
+        return None
+    body, _ = _split_eol(ln["raw"])
+    payload = body.strip()[len(_ERROR_MARKER) :].strip()
+    if "=" not in payload:
+        return None
+    parsed = parse_ini_cst("[x]\n" + payload)["lines"]
+    if len(parsed) != 2 or parsed[1]["kind"] != "key_value":
+        return None
+    kv = parsed[1]
+    return kv if kv["key"].lower() == _ALLOW_KEY else None
+
+
+def _merge_commented_allow(
+    act: dict[str, Any],
+    bak: dict[str, Any],
+    act_keys: list[tuple[str, int] | None],
+    bak_keys: list[tuple[str, int] | None],
+    downgrades: list[dict[str, Any]],
+    markers: list[dict[str, Any]],
+) -> None:
+    """Hand `;-; allow_duplicate_hash = ...` markers to the overrule logic (in place).
+
+    Only for sections whose backup has `allow_duplicate_hash = overrule`:
+    * no active key there (``key_missing``): the first such marker becomes a
+      ``commented_out`` downgrade, un-commented in place by the planner, instead of a new
+      key being inserted next to a restored marker line (that produced the key twice); the
+      marker is then not reported a second time;
+    * any further such marker, or one in a section that still has an active key, is
+      ``superseded_by_active_key``: left as a comment, since restoring it would duplicate
+      the key.
+    Elsewhere the marker keeps the generic backup-line alignment.
+    """
+    bak_overrule = {
+        bak_keys[i]
+        for i, ln in enumerate(bak["lines"])
+        if ln["kind"] == "key_value"
+        and ln["key"].lower() == _ALLOW_KEY
+        and _value_nocomment(ln["value"]).lower() == "overrule"
+        and bak_keys[i] is not None
+    }
+    missing = {d["_sec_key"]: d for d in downgrades if d["kind"] == "key_missing"}
+    kept: list[dict[str, Any]] = []
+    for m in markers:
+        a_idx = m["_active_idx"]
+        sec_key = act_keys[a_idx]
+        kv = _allow_marker_payload(act["lines"][a_idx])
+        if kv is None or sec_key not in bak_overrule:
+            kept.append(m)
+            continue
+        d = missing.pop(sec_key, None)
+        if d is not None:
+            d.pop("_insert_after_line", None)
+            d.update(
+                {
+                    "kind": "commented_out",
+                    "active_line": m["line"],
+                    "active_value": _value_nocomment(kv["value"]).lower(),
+                    "_active_idx": a_idx,
+                    "_payload": kv,
+                }
+            )
+            continue
+        m.update(
+            {
+                "alignment": "superseded_by_active_key",
+                "restorable": False,
+                "backup_line": None,
+                "backup_raw": None,
+                "_backup_idx": None,
+            }
+        )
+        kept.append(m)
+    markers[:] = kept
+
+
 def _diff_docs(act: dict[str, Any], bak: dict[str, Any]) -> dict[str, Any]:
     act_keys = _section_keys(act)
     bak_keys = _section_keys(bak)
+    downgrades = _overrule_downgrades(act, bak, act_keys, bak_keys)
+    markers = _marker_alignment(act, bak, act_keys, bak_keys)
+    _merge_commented_allow(act, bak, act_keys, bak_keys, downgrades, markers)
     return {
-        "downgrades": _overrule_downgrades(act, bak, act_keys, bak_keys),
-        "markers": _marker_alignment(act, bak, act_keys, bak_keys),
+        "downgrades": downgrades,
+        "markers": markers,
         "other_key_changes": _other_key_changes(act, bak, act_keys, bak_keys),
     }
 
@@ -369,6 +452,11 @@ def lint_against_managed_backup(
                 f"[{d['section']}] allow_duplicate_hash = {d['active_value']} but {backup_name} "
                 f"line {d['backup_line']} has `overrule` (NRMM rewrite downgrade)."
             )
+        elif d["kind"] == "commented_out":
+            msg = (
+                f"[{d['section']}] `allow_duplicate_hash` is commented out by NRMM `;-;` on line "
+                f"{d['active_line']} but {backup_name} line {d['backup_line']} has `overrule`."
+            )
         elif d["kind"] == "key_missing":
             msg = (
                 f"[{d['section']}] lost `allow_duplicate_hash = overrule` present in {backup_name} "
@@ -389,6 +477,20 @@ def lint_against_managed_backup(
             }
         )
     for m in info["error_markers"]:
+        if m["alignment"] == "superseded_by_active_key":
+            diags.append(
+                {
+                    "severity": "info",
+                    "rule_id": RULE_ERROR_MARKER_VS_BACKUP,
+                    "file": file_rel,
+                    "line": m["line"],
+                    "message": (
+                        f"`;-;` line {m['line']} comments out a duplicate `allow_duplicate_hash`; "
+                        "the section already has one, so it is left as a comment."
+                    ),
+                }
+            )
+            continue
         if m["restorable"]:
             msg = (
                 f"`;-;` line {m['line']} replaces `{m['backup_raw']}` from {backup_name} "
@@ -471,7 +573,7 @@ def plan_restore_nrmm_overrule(
     raw = _diff_docs(act, bak)
     lines = act["lines"]
     raw_out = [ln["raw"] for ln in lines]
-    restored_values = inserted_keys = restored_markers = 0
+    restored_values = inserted_keys = uncommented_keys = restored_markers = 0
 
     for d in raw["downgrades"]:
         if d["kind"] == "value_changed":
@@ -491,6 +593,17 @@ def plan_restore_nrmm_overrule(
             sep = b_ln.get("sep") or " = "
             raw_out[a_idx] += f"{indent}{_ALLOW_KEY}{sep}overrule{eol}"
             inserted_keys += 1
+        elif d["kind"] == "commented_out":
+            # un-comment the `;-;` line in place: keep its leading whitespace, the payload's
+            # own key/separator/inline comment, and the line's EOL; only the value changes.
+            a_idx = d["_active_idx"]
+            body, a_eol = _split_eol(lines[a_idx]["raw"])
+            lead = body[: len(body) - len(body.lstrip(" \t"))]
+            kv = d["_payload"]
+            raw_out[a_idx] = lead + rebuild_kv_line(
+                kv, new_value=_restore_overrule_value(kv["value"])
+            ) + a_eol
+            uncommented_keys += 1
 
     for m in raw["markers"]:
         if m["_backup_idx"] is None:
@@ -508,6 +621,8 @@ def plan_restore_nrmm_overrule(
             parts.append(f"restored {restored_values} allow_duplicate_hash value(s) to overrule")
         if inserted_keys:
             parts.append(f"re-inserted {inserted_keys} missing allow_duplicate_hash = overrule")
+        if uncommented_keys:
+            parts.append(f"un-commented {uncommented_keys} `;-;` allow_duplicate_hash line(s) as overrule")
         if restored_markers:
             parts.append(f"replaced {restored_markers} `;-;` line(s) with the backup line")
         out["new_text"] = new_text
@@ -523,6 +638,7 @@ def plan_restore_nrmm_overrule(
     out["report"] = {
         "restored_overrule_values": restored_values,
         "inserted_overrule_keys": inserted_keys,
+        "uncommented_overrule_keys": uncommented_keys,
         "restored_marker_lines": restored_markers,
         "skipped_marker_lines": len(skipped_markers),
         "overrule_downgrades": _public(raw["downgrades"]),
