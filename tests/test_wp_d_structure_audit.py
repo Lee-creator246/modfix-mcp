@@ -313,10 +313,13 @@ def test_default_off_toggles_not_emitted_without_og_copy_or_when_on(tmp_path: Pa
     assert detect_default_off_toggles(parse_ini_cst(no_og), rel_path="m.ini") == []
     on = TOGGLE_INI.replace("global persist $outfit = 0", "global persist $outfit = 1")
     assert detect_default_off_toggles(parse_ini_cst(on), rel_path="m.ini") == []
-    # og_copy evidence from files on disk only
+    # og_copy evidence from files on disk only (the default branch binds nothing: vanilla look)
     mod = tmp_path / "M"
     _w(mod / "Body.og_copy.dds", b"DDS ")
-    assert detect_default_off_toggles(parse_ini_cst(no_og), rel_path="m.ini", mod_root=mod)
+    disk_only = no_og.replace("else\n  ps-t0 = ResourceBodyOld\n", "")
+    assert detect_default_off_toggles(parse_ini_cst(disk_only), rel_path="m.ini", mod_root=mod)
+    # ... but a default branch that binds a non-og_copy resource is a replacement draw → silent.
+    assert detect_default_off_toggles(parse_ini_cst(no_og), rel_path="m.ini", mod_root=mod) == []
 
 
 # ---------------------------------------------------------------- DUP_SECTION hint
@@ -379,3 +382,92 @@ def test_integration_lint_enrich_and_disable_plan(tmp_path: Path) -> None:
     out, desc = plan_inject_namespace(parse_ini_cst(MAIN_INI), namespace_for_ini(mod, "Char/Char.ini", game_id="efmi"))
     assert desc and render_ini_cst(parse_ini_cst(out)) == out
     assert parse_ini_cst(out)["namespaces"][0].startswith("batchfix\\endfield_effake")
+
+
+# ---- review P1: default-off must evaluate the condition against the declared defaults
+
+
+def _toggle_ini(cond: str, *, default: str = "0", replace_body: str | None = None) -> str:
+    body = replace_body if replace_body is not None else (
+        f"if {cond}\n  ps-t0 = ResourceHatNew\nelse\n  ps-t0 = ResourceHat.og_copy\nendif\n"
+    )
+    return (
+        "[Constants]\n"
+        f"global persist $hide_hat = {default}\n"
+        "[KeyHat]\nkey = VK_F7\n$hide_hat = 0,1\n"
+        "[TextureOverrideHat]\nhash = 0badf00d\n"
+        f"{body}"
+        "[ResourceHat.og_copy]\nfilename = Hat.og_copy.dds\n"
+    )
+
+
+@pytest.mark.parametrize(
+    "cond",
+    ["$hide_hat == 0", "$hide_hat != 1", "!$hide_hat", "$hide_hat < 1", "$hide_hat <= 0",
+     "$hide_hat == 0 || $hide_hat == 1", "!($hide_hat > 0)"],
+)
+def test_default_off_not_reported_when_replacement_drawn_at_default(cond: str) -> None:
+    assert detect_default_off_toggles(parse_ini_cst(_toggle_ini(cond)), rel_path="m.ini") == []
+
+
+@pytest.mark.parametrize(
+    "cond",
+    ["$hide_hat == 1", "$hide_hat != 0", "$hide_hat", "$hide_hat > 0", "$hide_hat >= 1",
+     "$hide_hat == 1 && $hide_hat != 2", "!!$hide_hat"],
+)
+def test_default_off_reported_when_default_renders_og_copy(cond: str) -> None:
+    diags = detect_default_off_toggles(parse_ini_cst(_toggle_ini(cond)), rel_path="m.ini")
+    assert len(diags) == 1 and diags[0]["toggles"][0]["variable"] == "$hide_hat"
+
+
+def test_default_off_else_branch_replacement_is_drawn_at_default() -> None:
+    # Replacement lives in the `else` branch: default 0 → else taken → replacement drawn.
+    body = "if $hide_hat == 1\n  ps-t0 = ResourceHat.og_copy\nelse\n  ps-t0 = ResourceHatNew\nendif\n"
+    assert detect_default_off_toggles(parse_ini_cst(_toggle_ini("", replace_body=body)), rel_path="m.ini") == []
+    # Same layout but the default selects the og_copy branch → reported.
+    on = _toggle_ini("", default="1", replace_body=body)
+    assert len(detect_default_off_toggles(parse_ini_cst(on), rel_path="m.ini")) == 1
+
+
+def test_default_off_elif_chain_and_nonzero_default() -> None:
+    body = (
+        "if $hide_hat == 2\n  ps-t0 = ResourceHatNew\n"
+        "else if $hide_hat == 1\n  ps-t0 = ResourceHatAlt\n"
+        "else\n  ps-t0 = ResourceHat.og_copy\nendif\n"
+    )
+    assert len(detect_default_off_toggles(parse_ini_cst(_toggle_ini("", default="0", replace_body=body)), rel_path="m.ini")) == 1
+    assert detect_default_off_toggles(parse_ini_cst(_toggle_ini("", default="1", replace_body=body)), rel_path="m.ini") == []
+    # Non-zero default whose branch still renders vanilla is reported too.
+    assert len(detect_default_off_toggles(parse_ini_cst(_toggle_ini("$hide_hat == 0", default="3")), rel_path="m.ini")) == 1
+
+
+@pytest.mark.parametrize(
+    "cond",
+    ["$hide_hat == $other", "$other", "$hide_hat * 2 == 2", "$hide_hat == 1 &&", "time > 5", "$\\ns\\x == 1"],
+)
+def test_default_off_unparseable_or_unknown_is_not_reported(cond: str) -> None:
+    assert detect_default_off_toggles(parse_ini_cst(_toggle_ini(cond)), rel_path="m.ini") == []
+
+
+def test_default_off_nested_conditions() -> None:
+    body = (
+        "if $hide_hat == 1\n"
+        "  if $hide_hat == 0\n    ps-t0 = ResourceHatNew\n  endif\n"
+        "  ps-t1 = ResourceHat.og_copy\n"
+        "endif\n"
+    )
+    assert len(detect_default_off_toggles(parse_ini_cst(_toggle_ini("", default="1", replace_body=body)), rel_path="m.ini")) == 1
+    body_on = body.replace("if $hide_hat == 0", "if $hide_hat == 1")
+    assert detect_default_off_toggles(parse_ini_cst(_toggle_ini("", default="1", replace_body=body_on)), rel_path="m.ini") == []
+
+
+def test_default_off_resource_resolved_via_filename() -> None:
+    # The default branch binds a resource whose *filename* is the og_copy → still vanilla.
+    body = "if $hide_hat == 1\n  ps-t0 = ResourceHatNew\nelse\n  ps-t0 = ResourceHatVanilla\nendif\n"
+    ini = _toggle_ini("", replace_body=body) + "[ResourceHatVanilla]\nfilename = Hat.og_copy.dds\n"
+    assert len(detect_default_off_toggles(parse_ini_cst(ini), rel_path="m.ini")) == 1
+
+
+def test_default_off_unbalanced_control_flow_is_silent() -> None:
+    body = "if $hide_hat == 1\n  ps-t0 = ResourceHatNew\n"
+    assert detect_default_off_toggles(parse_ini_cst(_toggle_ini("", replace_body=body)), rel_path="m.ini") == []

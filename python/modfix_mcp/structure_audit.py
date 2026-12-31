@@ -765,6 +765,227 @@ def _num_is_zero(value: str) -> bool:
         return False
 
 
+def _num_or_none(value: str) -> float | None:
+    v = value.split(";", 1)[0].strip()
+    try:
+        return float(v)
+    except ValueError:
+        return None
+
+
+# Three-valued condition evaluation (True / False / None = unknown). Only the subset needed to
+# decide what a mod renders out of the box: numbers, local `$var` (persist toggles at their
+# declared default), ! && || ( ) and the six comparisons. Anything else (arithmetic, builtins such
+# as `time`, `$\ns\var`, unknown/non-persist variables, syntax errors) is unknown, and an unknown
+# anywhere makes the detector stay silent (conservative).
+_COND_TOKEN = re.compile(r"\s*(?:(\$[A-Za-z_][A-Za-z0-9_]*)|(\d+(?:\.\d*)?|\.\d+)|(==|!=|<=|>=|&&|\|\||[<>!()]))")
+
+
+class _CondUnknown(Exception):
+    pass
+
+
+def _tokenize_cond(expr: str) -> list[tuple[str, str]]:
+    toks: list[tuple[str, str]] = []
+    pos = 0
+    expr = expr.rstrip()
+    while pos < len(expr):
+        m = _COND_TOKEN.match(expr, pos)
+        if not m or m.end() == pos:
+            raise _CondUnknown(expr[pos:])
+        var, num, op = m.groups()
+        if var is not None:
+            if expr[m.end() : m.end() + 1] == "\\":  # `$\ns\var` / namespaced: not local
+                raise _CondUnknown(var)
+            toks.append(("var", var.lower()))
+        elif num is not None:
+            toks.append(("num", num))
+        else:
+            toks.append(("op", op))
+        pos = m.end()
+        while pos < len(expr) and expr[pos].isspace():
+            pos += 1
+    return toks
+
+
+def _eval_cond(expr: str, env: dict[str, float]) -> bool | None:
+    """Evaluate a 3DMigoto ``if`` condition with ``env`` (lower-case ``$var`` → value)."""
+    try:
+        toks = _tokenize_cond(expr)
+        if not toks:
+            return None
+        pos = 0
+
+        def peek() -> tuple[str, str] | None:
+            return toks[pos] if pos < len(toks) else None
+
+        def take() -> tuple[str, str]:
+            nonlocal pos
+            if pos >= len(toks):
+                raise _CondUnknown("eof")
+            pos += 1
+            return toks[pos - 1]
+
+        def primary() -> float | None:
+            t = take()
+            if t == ("op", "("):
+                v = or_expr()
+                if take() != ("op", ")"):
+                    raise _CondUnknown(")")
+                return v
+            if t == ("op", "!"):
+                v = primary()
+                return None if v is None else float(v == 0.0)
+            if t[0] == "num":
+                return float(t[1])
+            if t[0] == "var":
+                if t[1] not in env:
+                    raise _CondUnknown(t[1])
+                return env[t[1]]
+            raise _CondUnknown(t[1])
+
+        def comparison() -> float | None:
+            left = primary()
+            nxt = peek()
+            if nxt and nxt[0] == "op" and nxt[1] in ("==", "!=", "<", ">", "<=", ">="):
+                op = take()[1]
+                right = primary()
+                if left is None or right is None:
+                    return None
+                res = {
+                    "==": left == right,
+                    "!=": left != right,
+                    "<": left < right,
+                    ">": left > right,
+                    "<=": left <= right,
+                    ">=": left >= right,
+                }[op]
+                return float(res)
+            return left
+
+        def and_expr() -> float | None:
+            v = comparison()
+            while peek() == ("op", "&&"):
+                take()
+                r = comparison()
+                v = _and3(v, r)
+            return v
+
+        def or_expr() -> float | None:
+            v = and_expr()
+            while peek() == ("op", "||"):
+                take()
+                r = and_expr()
+                v = _or3(v, r)
+            return v
+
+        val = or_expr()
+        if pos != len(toks):
+            raise _CondUnknown("trailing")
+        return None if val is None else val != 0.0
+    except _CondUnknown:
+        return None
+
+
+def _and3(a: float | None, b: float | None) -> float | None:
+    if a == 0.0 or b == 0.0:
+        return 0.0
+    if a is None or b is None:
+        return None
+    return 1.0
+
+
+def _or3(a: float | None, b: float | None) -> float | None:
+    if (a is not None and a != 0.0) or (b is not None and b != 0.0):
+        return 1.0
+    if a is None or b is None:
+        return None
+    return 0.0
+
+
+def _not3(a: bool | None) -> bool | None:
+    return None if a is None else not a
+
+
+def _band(a: bool | None, b: bool | None) -> bool | None:
+    if a is False or b is False:
+        return False
+    if a is None or b is None:
+        return None
+    return True
+
+
+def _bor(a: bool | None, b: bool | None) -> bool | None:
+    if a is True or b is True:
+        return True
+    if a is None or b is None:
+        return None
+    return False
+
+
+_CF_HEAD = re.compile(r"^\s*(else\s+if|elif|if|else|endif)\b(.*)$", re.IGNORECASE)
+
+
+def _gated_lines_at_default(
+    lines: list[dict[str, Any]], gating_vars: set[str], env: dict[str, float]
+) -> list[tuple[dict[str, Any], bool | None]] | None:
+    """For every content line inside a conditional chain that mentions a gating toggle, say
+    whether it runs at the declared defaults (True/False/None=unknown). Returns None when the
+    control flow itself cannot be followed (unbalanced if/endif, unknown directive)."""
+    out: list[tuple[dict[str, Any], bool | None]] = []
+    # frame: [active, taken, gated]
+    stack: list[list[Any]] = []
+    cur_section: str | None = None
+    for ln in lines:
+        if ln.get("section_kind") in ("constants", "key"):
+            continue
+        if ln.get("section") != cur_section:
+            if stack:
+                return None
+            cur_section = ln.get("section")
+        kind = ln.get("kind")
+        if kind == "control_flow":
+            m = _CF_HEAD.match(ln.get("raw", "").split(";", 1)[0])
+            if not m:
+                return None
+            head = re.sub(r"\s+", " ", m.group(1).lower())
+            rest = m.group(2)
+            mentions = any(_var_pattern(v).search(rest.lower()) for v in gating_vars)
+            if head == "if":
+                c = _eval_cond(rest, env)
+                stack.append([c, c, mentions])
+            elif head in ("else if", "elif"):
+                if not stack:
+                    return None
+                fr = stack[-1]
+                c = _eval_cond(rest, env)
+                fr[0] = _band(_not3(fr[1]), c)
+                fr[1] = _bor(fr[1], c)
+                fr[2] = fr[2] or mentions
+            elif head == "else":
+                if not stack:
+                    return None
+                fr = stack[-1]
+                fr[0] = _not3(fr[1])
+                fr[1] = True
+            else:  # endif
+                if not stack:
+                    return None
+                stack.pop()
+            continue
+        if kind != "key_value" or not stack or not any(fr[2] for fr in stack):
+            continue
+        if str(ln.get("key", "")).strip().startswith("$"):
+            continue  # variable assignment, not a draw/resource binding
+        active: bool | None = True
+        for fr in stack:
+            active = _band(active, fr[0])
+        out.append((ln, active))
+    if stack:
+        return None
+    return out
+
+
 def detect_default_off_toggles(
     doc: dict[str, Any],
     *,
@@ -772,9 +993,14 @@ def detect_default_off_toggles(
     mod_root: str | Path | None = None,
     file_index: FileIndex | None = None,
 ) -> list[dict[str, Any]]:
-    """DEFAULT_OFF_TOGGLES (info): every persist toggle that gates draws defaults to 0 and the mod
-    ships ``og_copy`` (vanilla) resources, so out of the box it renders the vanilla look. That is a
-    "looks broken but isn't" case: tell the user the toggle keys instead of deleting the mod."""
+    """DEFAULT_OFF_TOGGLES (info): with every persist toggle at its declared default, no gated
+    replacement (non-og_copy) line runs and the mod ships ``og_copy`` (vanilla) resources, so out of
+    the box it renders the vanilla look. That is a "looks broken but isn't" case: tell the user the
+    toggle keys instead of deleting the mod.
+
+    Conditions are evaluated (``== != < > <= >= ! && || ()``, ``$x`` truthiness, if/else if/elif/
+    else/endif, nesting). Anything that cannot be evaluated (other variables, arithmetic, builtins,
+    namespaced vars, unbalanced blocks) counts as unknown and suppresses the report."""
     lines = doc.get("lines", [])
     toggles: dict[str, dict[str, Any]] = {}
     for ln in lines:
@@ -799,8 +1025,34 @@ def detect_default_off_toggles(
         if ln.get("kind") == "control_flow" and ln.get("section_kind") not in ("constants", "key")
     ]
     gating = {v: t for v, t in toggles.items() if any(_var_pattern(v).search(c) for c in cond_lines)}
-    if not gating or not all(t["is_zero"] for t in gating.values()):
+    if not gating:
         return []
+    # Evaluate every gated branch with each persist toggle at its declared default. Report only
+    # when we can prove that no replacement (non-og_copy) content runs out of the box; any
+    # unknown condition / default / control flow → stay silent.
+    env: dict[str, float] = {}
+    for v, t in toggles.items():
+        num = _num_or_none(t["default"])
+        if num is not None:
+            env[v] = num
+    gated = _gated_lines_at_default(lines, set(gating), env)
+    if not gated:
+        return []
+    # Resource sections whose own name or filename marks them as og_copy (vanilla) copies.
+    vanilla_res: set[str] = set()
+    for sec in doc.get("sections", []):
+        body = " ".join(ln.get("raw", "") for ln in lines[sec["start_line"] - 1 : sec["end_line"]])
+        if any(m in body.lower() for m in ("og_copy", "ogcopy")):
+            vanilla_res.add(sec["name"].lower())
+    for ln, runs in gated:
+        raw_low = ln.get("raw", "").split(";", 1)[0].lower()
+        is_vanilla = "og_copy" in raw_low or "ogcopy" in raw_low or any(
+            tok in vanilla_res for tok in re.split(r"[\s,]+", str(ln.get("value", "")).split(";", 1)[0].lower())
+        )
+        if runs is None:
+            return []
+        if runs and not is_vanilla:
+            return []
 
     og_evidence: list[str] = []
     for sec in doc.get("sections", []):
@@ -858,8 +1110,9 @@ def detect_default_off_toggles(
             rel_path,
             listed[0]["line"],
             (
-                f"All {len(listed)} persist toggle(s) gating the overrides default to 0 and the mod ships og_copy "
-                f"(vanilla) resources, so it draws the vanilla look until toggled — not a broken mod. Keys: {key_summary}."
+                f"At their declared defaults the {len(listed)} persist toggle(s) gating the overrides select no "
+                f"replacement draw and the mod ships og_copy (vanilla) resources, so it draws the vanilla look until "
+                f"toggled — not a broken mod. Keys: {key_summary}."
             ),
             toggles=listed,
             og_copy_evidence=og_evidence[:10],
