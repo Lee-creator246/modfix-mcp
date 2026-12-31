@@ -12,6 +12,7 @@ from .keybind_policy import (
     REMAPPABLE_RULE_IDS,
     UNVERIFIED_REMAP_REASON,
     KeybindPolicy,
+    base_key,
     category_hint_key,
     classify_redlines,
     is_mouse_key,
@@ -167,6 +168,16 @@ def _split_value_and_comment(raw_val: str) -> tuple[str, str]:
     return stripped, ""
 
 
+def _replace_binding_keep_comment(old_value: str, new_binding: str) -> str:
+    """Swap the binding part of a key/back value, keeping its trailing inline comment and the gap before it."""
+    _, comment = _split_value_and_comment(old_value)
+    if not comment:
+        return new_binding
+    head = old_value[: len(old_value) - len(comment)] if old_value.endswith(comment) else old_value
+    gap = head[len(head.rstrip()) :] or " "
+    return f"{new_binding}{gap}{comment}"
+
+
 def parse_key_binding(raw_val: str) -> dict[str, Any]:
     """Parse a 3DMigoto key/back value into canonical chord + VK-normalized representation."""
     binding_part, trailing_comment = _split_value_and_comment(raw_val)
@@ -179,6 +190,7 @@ def parse_key_binding(raw_val: str) -> dict[str, Any]:
             "neg_guards": [],
             "main_key": "",
             "needs_vk_norm": False,
+            "normalized_binding": "",
             "normalized_value": raw_val.strip(),
             "is_mouse_or_gamepad": False,
         }
@@ -243,7 +255,9 @@ def parse_key_binding(raw_val: str) -> dict[str, Any]:
     elif len(main_up) == 1 and main_up in PUNCT_TO_VK:
         main_canon = PUNCT_TO_VK[main_up]
     else:
-        main_canon = main_up
+        # `VK_A` / `vk_5` are the same physical key as `A` / `5`: fold them so reserved
+        # matching, in-mod duplicates and pool occupancy compare like with like.
+        main_canon = base_key(main_up)
 
     ordered_mods = [m for m in _MOD_ORDER if m in mods]
     canonical = "+".join([*ordered_mods, main_canon]) if main_canon else "+".join(ordered_mods)
@@ -260,6 +274,7 @@ def parse_key_binding(raw_val: str) -> dict[str, Any]:
         "neg_guards": neg_guards,
         "main_key": main_canon,
         "needs_vk_norm": needs_vk_norm,
+        "normalized_binding": norm_binding,
         "normalized_value": normalized_value,
         "is_mouse_or_gamepad": is_mouse_or_gamepad,
     }
@@ -749,8 +764,11 @@ def rewrite_doc_normalize_keybinds_vk(doc: dict[str, Any]) -> tuple[str, str | N
             if ln["key"].lower() not in ("key", "back"):
                 continue
             parsed = parse_key_binding(ln["value"])
-            if parsed["needs_vk_norm"] and parsed["normalized_value"] != ln["value"].strip():
-                raw_out[i] = rebuild_kv_line(ln, new_value=parsed["normalized_value"])
+            if not parsed["needs_vk_norm"]:
+                continue
+            new_val = _replace_binding_keep_comment(ln["value"], parsed["normalized_binding"])
+            if new_val != ln["value"]:
+                raw_out[i] = rebuild_kv_line(ln, new_value=new_val)
                 fixed += 1
     new_text = render_cst_raw_lines(doc, raw_out)
     desc = f"Normalized {fixed} punctuation/numpad keybind(s) to VK_* via lossless CST" if fixed else None
@@ -817,9 +835,10 @@ def rewrite_doc_remap_keybinds(
             for i in range(sec["start_line"] - 1, sec["end_line"]):
                 ln = lines[i]
                 if ln["kind"] == "key_value" and ln["key"].lower() == "key":
-                    if ln["value"].strip() != target_val:
+                    final_val = _replace_binding_keep_comment(ln["value"], target_val)
+                    if ln["value"].strip() != final_val.strip():
                         pending.append(
-                            {"section": sec["name"], "line": ln["line_no"], "from": ln["value"].strip(), "to": target_val}
+                            {"section": sec["name"], "line": ln["line_no"], "from": ln["value"].strip(), "to": final_val}
                         )
                     break
     else:
@@ -840,9 +859,8 @@ def rewrite_doc_remap_keybinds(
             seen_lines.add(line_no)
             idx = line_no - 1
             if 0 <= idx < len(lines) and lines[idx]["kind"] == "key_value":
-                _, comment = _split_value_and_comment(lines[idx]["value"])
-                final_val = f"{d['suggested_key']} {comment}".rstrip() if comment else str(d["suggested_key"])
-                if lines[idx]["value"].strip() != final_val:
+                final_val = _replace_binding_keep_comment(lines[idx]["value"], str(d["suggested_key"]))
+                if lines[idx]["value"].strip() != final_val.strip():
                     pending.append(
                         {
                             "section": d["section"],

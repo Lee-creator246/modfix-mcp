@@ -308,3 +308,84 @@ def test_mcp_patch_plan_keeps_author_keys_without_opt_in(tmp_path: Path) -> None
     plan = ctx.invoke("patch_plan_ini", {"cst_handle": h, "game_id": "zzmi", "operations": ["remap_keybinds"]})
     assert plan["ok"] is True
     assert plan["data"]["status"] == "no_op"
+
+
+# ---------------------------------------------------------------- review fixes (VK_<letter/digit>, inline comments)
+
+
+@pytest.mark.parametrize(
+    ("a", "b"),
+    [
+        ("VK_5", "5"),
+        ("vk_5", "no_modifiers 5"),
+        ("VK_A", "a"),
+        ("Vk_a", "A"),
+        ("ctrl VK_0", "CTRL+0"),
+        ("ctrl vk_0", "ctrl 0"),
+        ("CTRL+VK_7", "ctrl no_alt no_shift 7"),
+    ],
+)
+def test_vk_letter_digit_spellings_share_canonical_chord(a: str, b: str) -> None:
+    assert _canon(a) == _canon(b)
+    assert "VK_" not in _canon(a)
+    # VK_<letter/digit> is valid 3DMigoto syntax: it is folded, not flagged for normalisation
+    assert parse_key_binding(a)["needs_vk_norm"] is False
+
+
+def test_vk_letter_digit_hits_reserved_duplicate_and_pool_occupancy() -> None:
+    text = (
+        "[KeyHat]\nkey = ctrl VK_0\n$hat = 0,1\n"  # reserved CTRL+0 (Hide HUD)
+        "[KeyGlowA]\nkey = no_modifiers VK_8\n$a = 0,1\n"
+        "[KeyGlowB]\nkey = no_modifiers 8\n$b = 0,1\n"  # same key as KeyGlowA
+        "[KeyArm]\nkey = no_modifiers vk_6\n$arm = 0,1\n"  # occupies pool key 6
+    )
+    by_sec = _diags(text)
+    hat = {d["rule_id"]: d for d in by_sec["KeyHat"]}
+    assert "KEY_GLOBAL_CONFLICT" in hat
+    assert hat["KEY_GLOBAL_CONFLICT"]["canonical_chord"] == "CTRL+0"
+    dup = [d for d in by_sec["KeyGlowB"] if d["rule_id"] == "KEY_DUP_IN_MOD"]
+    assert dup and dup[0]["conflicts_with_section"] == "KeyGlowA"
+    suggested = {d.get("suggested_canonical") for ds in by_sec.values() for d in ds}
+    assert "6" not in suggested and "8" not in suggested  # VK_6 / VK_8 already in use
+
+
+def test_explicit_map_target_vk_spelling_hits_reserved() -> None:
+    doc = parse_ini_cst("[KeyHat]\nkey = no_modifiers 9\n")
+    report: dict = {}
+    out, _ = rewrite_doc_remap_keybinds(
+        doc, game_id="zzmi", rules_root=RULES_ROOT, keybind_map={"KeyHat": "ctrl VK_0"},
+        mod_verified=True, report=report,
+    )
+    assert report["keybind_remap"]["refused_targets"][0]["reason"].startswith("reserved")
+    assert out == "[KeyHat]\nkey = no_modifiers 9\n"
+
+
+def test_explicit_map_keeps_inline_comment_indent_and_separator() -> None:
+    src = "[KeyHat]\r\n  key=ctrl 8   ; toggle hat\r\n$hat = 0,1\r\n"
+    report: dict = {}
+    out, desc = rewrite_doc_remap_keybinds(
+        parse_ini_cst(src), game_id="zzmi", rules_root=RULES_ROOT, keybind_map={"KeyHat": "CTRL+9"},
+        mod_verified=True, report=report,
+    )
+    assert desc and report["keybind_remap"]["status"] == "applied"
+    assert "  key=ctrl no_alt no_shift 9   ; toggle hat\r\n" in out
+    # idempotent: the same map again is a no-op (comment not counted as a difference)
+    again, desc2 = rewrite_doc_remap_keybinds(
+        parse_ini_cst(out), game_id="zzmi", rules_root=RULES_ROOT, keybind_map={"KeyHat": "CTRL+9"},
+        mod_verified=True,
+    )
+    assert again == out and desc2 is None
+
+
+def test_auto_remap_and_vk_normalise_keep_inline_comment_spacing() -> None:
+    from modfix_mcp.keybind_engine import rewrite_doc_normalize_keybinds_vk
+
+    src = "[KeyHair]\n\tkey = alt 6\t; hair toggle\n$hair = 0,1\n[KeySemi]\n key = no_modifiers [  ; bracket\n"
+    out, desc = rewrite_doc_remap_keybinds(
+        parse_ini_cst(src), game_id="zzmi", rules_root=RULES_ROOT, mod_verified=True
+    )
+    assert desc
+    assert "\tkey = no_modifiers VK_UP\t; hair toggle\n" in out
+    norm, ndesc = rewrite_doc_normalize_keybinds_vk(parse_ini_cst(src))
+    assert ndesc
+    assert " key = no_modifiers VK_OEM_4  ; bracket\n" in norm
