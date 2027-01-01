@@ -1,0 +1,117 @@
+{
+  "schema_version": 1,
+  "description": "Declarative host/loader environment rules for env_probe_host and env_audit_core_libs (read-only audits). Patterns are matched case-insensitively against .ini file names (substring) or exact file names; DISABLED* folders and host-manager markers (known_markers.json) are always skipped.",
+  "singleton_libs": [
+    {
+      "id": "orfix.ini",
+      "label": "ORFix",
+      "patterns": ["orfix.ini"],
+      "games": ["*"],
+      "any_copy_in_mods_is_violation": true,
+      "suggestion": "ORFix ships inside XXMI Core; disable (rename to DISABLED_*) any copy under Mods/."
+    },
+    {
+      "id": "orfixapi.ini",
+      "label": "ORFix API",
+      "patterns": ["orfixapi.ini"],
+      "games": ["*"],
+      "any_copy_in_mods_is_violation": true,
+      "suggestion": "ORFix API ships inside XXMI Core; disable (rename to DISABLED_*) any copy under Mods/."
+    },
+    {
+      "id": "rabbitfx",
+      "label": "RabbitFX",
+      "patterns": ["rabbitfx"],
+      "games": ["*"],
+      "suggestion": "Keep exactly one RabbitFX install per game Mods root; disable the other copies (DISABLED_*)."
+    },
+    {
+      "id": "texfx",
+      "label": "TexFx",
+      "patterns": ["texfx"],
+      "games": ["*"],
+      "suggestion": "Keep exactly one TexFx install per game Mods root; disable the other copies (DISABLED_*)."
+    },
+    {
+      "id": "efmittl",
+      "label": "TTL (EFMI TTL / TTLib)",
+      "patterns": ["efmittl", "efmi_ttl", "efmi-ttl", "ttlib"],
+      "exact_names": ["ttl.ini"],
+      "games": ["*"],
+      "builtin": {
+        "zzmi": ["Core/ZZMI/Libraries"]
+      },
+      "suggestion": "Keep exactly one TTL/TTLib per game Mods root. ZZMI ships TTLib in Core/ZZMI/Libraries: never keep an external copy under Mods/."
+    },
+    {
+      "id": "slotfix",
+      "label": "SlotFix",
+      "patterns": ["slotfix"],
+      "games": ["*"],
+      "builtin": {
+        "zzmi": ["Core/ZZMI/Libraries"]
+      },
+      "suggestion": "Keep exactly one SlotFix per game Mods root. ZZMI ships SlotFix in Core/ZZMI/Libraries: never keep an external copy under Mods/."
+    },
+    {
+      "id": "katfx",
+      "label": "KatFX Matcap",
+      "patterns": ["katfx", "kat_fx", "kat-fx"],
+      "games": ["*"],
+      "suggestion": "Keep exactly one KatFX (Matcap) install per game Mods root; disable the other copies (DISABLED_*)."
+    },
+    {
+      "id": "neonrookiefx",
+      "label": "NeonRookieFX",
+      "patterns": ["neonrookiefx", "neonrookie_fx", "neon_rookie_fx", "neonrookie-fx"],
+      "games": ["*"],
+      "suggestion": "Keep exactly one NeonRookieFX install per game Mods root; disable the other copies (DISABLED_*)."
+    }
+  ],
+  "foreign_content": {
+    "proxy_dll_names": [
+      "d3d9.dll", "d3d10.dll", "d3d11.dll", "d3d12.dll", "dxgi.dll", "vulkan-1.dll",
+      "dinput8.dll", "winmm.dll", "version.dll", "opengl32.dll", "nvapi64.dll",
+      "d3dcompiler_46.dll", "d3dcompiler_47.dll", "reshade64.dll", "reshade32.dll"
+    ],
+    "proxy_dll_freeze_mod_writes": true,
+    "zml_name_patterns": ["zml"],
+    "script_extensions": [".py", ".pyw", ".bat", ".cmd", ".ps1", ".exe", ".sh", ".vbs"],
+    "source_repo_vcs_dirs": [".git", ".svn", ".hg"],
+    "source_repo_manifest_files": [
+      "cargo.toml", "package.json", "pyproject.toml", "setup.py", "cmakelists.txt",
+      "go.mod", "meson.build", "build.gradle", "makefile"
+    ],
+    "source_repo_manifest_extensions": [".sln", ".vcxproj", ".csproj"],
+    "source_code_extensions": [".c", ".cc", ".cpp", ".cxx", ".h", ".hpp", ".rs", ".cs", ".go", ".ts"],
+    "never_descend_dirs": [".git", ".svn", ".hg", "node_modules", "__pycache__", ".modfix", ".venv"],
+    "max_findings": 200
+  },
+  "d3dx_expected": {
+    "show_warnings": {
+      "expected": "0",
+      "accepted": ["0", "false", "off", "no"],
+      "code": "D3DX_SHOW_WARNINGS_ON",
+      "suggestion": "Set `show_warnings = 0` in d3dx.ini (silent logs) so on-screen warning spam does not hide real errors."
+    },
+    "log_level": {
+      "expected": "warning",
+      "accepted": ["warning", "warn", "error", "critical", "fatal", "off", "none", "silent"],
+      "code": "D3DX_LOG_LEVEL_TOO_VERBOSE",
+      "suggestion": "Set `log_level = warning` in d3dx.ini (silent logs) to keep d3d11_log.txt small."
+    }
+  },
+  "core_compat_checks": [
+    {
+      "id": "efmi_outlinezero_v102",
+      "games": ["efmi"],
+      "core_file": "Core/EFMI/main.ini",
+      "trigger_name_patterns": ["outlinezero", "outline_zero", "outline-zero", "outline zero"],
+      "required_line_fragments": ["$current_ps != 100000", "$current_vs != 100000"],
+      "code": "EFMI_MAIN_INI_OUTLINEZERO_COMPAT_MISSING",
+      "severity": "warning",
+      "message": "An OutlineZero mod is installed but EFMI Core main.ini lacks the OutlineZero v1.0.2 guard `$current_ps != 100000 && $current_vs != 100000`.",
+      "suggestion": "Update EFMI Core (or apply the OutlineZero v1.0.2 main.ini compat change manually) so the guard is present; modfix-mcp does not rewrite Core files."
+    }
+  ]
+}

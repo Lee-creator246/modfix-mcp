@@ -18,6 +18,20 @@
       "preferred_type": "RWBuffer"
     }
   },
+  "merged_skeleton_contract": {
+    "section": "ResourceMergedSkeletonDataRW",
+    "required_type": "RWStructuredBuffer",
+    "required_stride": 16,
+    "forbidden_keys": ["format"],
+    "legacy_types": ["RWBuffer", "Buffer"],
+    "shader_binding": "RWStructuredBuffer<float4> (EFMI core MergedSkeleton*.hlsl)",
+    "since": "EFMI 1.5.1",
+    "vendor_independent": true,
+    "rule_id": "EFMI_MERGED_SKELETON_LEGACY_BUFFER",
+    "fix_op": "fix_efmi_merged_skeleton_buffer",
+    "supersedes_rule_ids": ["EFMI_INTEL_RWSTRUCTUREDBUFFER"],
+    "symptom": "UAV bind silently fails: skin falls back to vanilla model or only the face renders"
+  },
   "binary_contracts": {
     "coordinate_system": "unity_left_handed_x_mirror_for_blender",
     "shapekey_batch_configs_bytes": 560,

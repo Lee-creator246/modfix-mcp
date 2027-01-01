@@ -20,14 +20,28 @@ from ..blender_templates import (
 from ..contracts import GameId, PatchOperation, PatchPlan, ToolFamily
 from ..cst_engine import comment_out_line, rebuild_kv_line, render_cst_raw_lines
 from ..dds_inspect import DXGI_NAME_TO_ID
+from ..efmi_rules import MERGED_SKELETON_FIX_OP, plan_merged_skeleton_buffer_edits
 from ..external_tools import discover_blender_installations, resolve_external_tool
-from ..keybind_engine import rewrite_doc_normalize_keybinds_vk, rewrite_doc_remap_keybinds
+from ..keybind_engine import (
+    remap_report_unknowns,
+    rewrite_doc_normalize_keybinds_vk,
+    rewrite_doc_remap_keybinds,
+)
 from ..native_bridge import (
     EFMI_SHAPEKEY_BATCH_CONFIGS_BYTES,
     inspect_dds_bytes,
     parse_ini_cst,
 )
+from ..nrmm_guard import nrmm_idempotency_suffix, plan_restore_nrmm_overrule
 from ..registry import ToolSpec
+from ..shader_registry import (
+    load_ignored_markers,
+    load_shader_registry,
+    parse_hotfix_op,
+    plan_canonical_remap_for_mod,
+    plan_known_hotfixes_for_mod,
+)
+from ..structure_audit import namespace_for_ini, plan_inject_namespace
 
 if TYPE_CHECKING:
     from ..server import ModfixContext
@@ -170,6 +184,7 @@ def _apply_cst_op(
     companion_referenced_resources: list[str] | None = None,
     companion_resource_files: dict[str, dict[str, Any]] | None = None,
     migration_meta: dict[str, dict[str, Any]] | None = None,
+    mod_verified: bool = False,
     report: dict[str, Any] | None = None,
 ) -> tuple[str, str | None]:
     """Apply a single structural CST rewrite returning (new_text, change_description | None)."""
@@ -216,6 +231,14 @@ def _apply_cst_op(
                     raw_out[type_idx] = raw_out[type_idx] + f"{indent}stride{sep}16{eol}"
         if changed:
             desc = "Upgraded ResourceMergedSkeletonDataRW to RWStructuredBuffer stride=16 (EFMI ALPHA-13 Intel fix)"
+
+    elif op_name == MERGED_SKELETON_FIX_OP:
+        ms_rules = _load_game_rules(rules_root, "efmi") if rules_root is not None else None
+        ms_edits, ms_desc = plan_merged_skeleton_buffer_edits(doc, ms_rules)
+        for idx, new_raw in ms_edits.items():
+            raw_out[idx] = new_raw
+        if ms_edits:
+            changed, desc = True, ms_desc
 
     elif op_name == "fix_gi_face_this":
         count = 0
@@ -603,6 +626,8 @@ def _apply_cst_op(
             rules_root=rules_root,
             keybind_map=keybind_map,
             reserved_profile_path=reserved_profile_path,
+            mod_verified=mod_verified,
+            report=report,
         )
 
     elif op_name == "clean_analyse_options":
@@ -820,6 +845,7 @@ def register(ctx: ModfixContext) -> None:
         reserved_profile_path: str | None = None,
         filter_index_map: dict[str, str] | None = None,
         migration_meta: dict[str, dict[str, Any]] | None = None,
+        mod_verified: bool = False,
     ) -> dict[str, Any]:
         if cst_handle not in ctx.cst_cache:
             raise KeyError(f"Unknown cst_handle: {cst_handle}")
@@ -833,6 +859,8 @@ def register(ctx: ModfixContext) -> None:
         plan_ops: list[PatchOperation] = []
         preconditions: dict[str, str] = {}
         requires_confirm = False
+        plan_unknowns: list[str] = []
+        extra_diffs: list[str] = []
 
         source_encoding = entry.get("source_encoding", "utf-8")
         orig_sha = entry.get("source_sha256") or hashlib.sha256(
@@ -861,6 +889,55 @@ def register(ctx: ModfixContext) -> None:
                     requires_confirm = True
                 continue
 
+            if op_name == "link_shader_filter_index" and not filter_index_map:
+                # No caller map: remap against the authoritative registry (declaration + every
+                # vs/ps ==/!= reference across the mod's INIs). overrule alone fixes nothing.
+                reg = load_shader_registry(ctx.rules_root, game_id)
+                if reg is not None:
+                    rm = plan_canonical_remap_for_mod(
+                        mod_root, rel_path, updated, reg, markers=load_ignored_markers(ctx.rules_root)
+                    )
+                    updated = rm["entry_new_text"]
+                    if rm["entry_desc"]:
+                        applied_descs.append(rm["entry_desc"])
+                    for sop in rm["sibling_operations"]:
+                        extra_diffs.append(sop["unified_diff"])
+                        plan_ops.append(PatchOperation(**{k: v for k, v in sop.items() if k != "unified_diff"}))
+                    preconditions.update(rm["sibling_preconditions"])
+                    requires_confirm = requires_confirm or rm["requires_human_confirm"]
+                    plan_unknowns.extend(rm.get("notes", []))
+                continue
+            if op_name == "inject_namespace":
+                updated, ns_desc = plan_inject_namespace(
+                    parse_ini_cst(updated), namespace_for_ini(mod_root, rel_path, game_id=game_id)
+                )
+                if ns_desc:
+                    applied_descs.append(ns_desc)
+                continue
+            if op_name == "restore_nrmm_overrule":
+                nrmm = plan_restore_nrmm_overrule(updated, Path(mod_root) / rel_path, mod_root=mod_root)
+                updated = nrmm["new_text"]
+                if nrmm["description"]:
+                    applied_descs.append(nrmm["description"])
+                preconditions.update(nrmm["extra_preconditions"])
+                plan_unknowns.extend(nrmm["notes"])
+                requires_confirm = requires_confirm or nrmm["requires_human_confirm"]
+                continue
+            is_hotfix, hotfix_id = parse_hotfix_op(op_name)
+            if is_hotfix:
+                reg = load_shader_registry(ctx.rules_root, game_id)
+                if reg is not None:
+                    updated, hf_descs, _rows = plan_known_hotfixes_for_mod(
+                        mod_root,
+                        rel_path,
+                        updated,
+                        reg,
+                        hotfix_id=hotfix_id,
+                        markers=load_ignored_markers(ctx.rules_root),
+                    )
+                    applied_descs.extend(hf_descs)
+                continue
+
             cur_doc = parse_ini_cst(updated)
             op_report: dict[str, Any] = {}
             updated, desc = _apply_cst_op(
@@ -877,7 +954,9 @@ def register(ctx: ModfixContext) -> None:
                 ini_dir=ini_dir,
                 companion_referenced_resources=entry.get("companion_referenced_resources"),
                 companion_resource_files=entry.get("companion_resource_files"),
+                mod_verified=mod_verified,
             )
+            plan_unknowns.extend(remap_report_unknowns(op_report))
             if desc:
                 applied_descs.append(desc)
                 if op_name == "fix_ib_drawindexed_clamp":
@@ -901,12 +980,16 @@ def register(ctx: ModfixContext) -> None:
         if part_maps:
             # Only part maps change the rewritten text; keep keys stable for callers without them.
             sig_payload["m"] = part_maps
+        if mod_verified:
+            # Verified and unverified remap plans rewrite different text: keep their keys apart.
+            sig_payload["v"] = True
         map_sig = (
             hashlib.sha256(json.dumps(sig_payload, sort_keys=True).encode("utf-8")).hexdigest()[:8]
-            if (hash_map or keybind_map or filter_index_map or part_maps)
+            if (hash_map or keybind_map or filter_index_map or part_maps or mod_verified)
             else ""
         )
         idem_key = f"ini:{game_id}:{'+'.join(sorted(operations))}:{rel_path}:{map_sig}"
+        idem_key += nrmm_idempotency_suffix(operations, orig_sha, Path(mod_root) / rel_path)
 
         diff = ""
         if updated != original:
@@ -930,6 +1013,7 @@ def register(ctx: ModfixContext) -> None:
                 ),
             )
 
+        diff += "".join(extra_diffs)
         status = "ready" if plan_ops else "no_op"
         plan = PatchPlan(
             plan_id=plan_id,
@@ -941,6 +1025,7 @@ def register(ctx: ModfixContext) -> None:
             operations=plan_ops,
             unified_diff=diff,
             requires_human_confirm=requires_confirm,
+            unknowns=plan_unknowns,
         )
         dumped = plan.model_dump(mode="json")
         ctx.plan_cache[plan_id] = dumped
@@ -1566,6 +1651,11 @@ def register(ctx: ModfixContext) -> None:
                         "type": "object",
                         "description": "Per old hash: hash_lookup_catalog match fields (part_map, source, reviewed) used by migrate_hashes to remap match_first_index/match_index_count.",
                         "additionalProperties": {"type": "object"},
+                    },
+                    "mod_verified": {
+                        "type": "boolean",
+                        "default": False,
+                        "description": "Opt-in: mod already repaired/configured/key-tested; required before remap_keybinds rewrites the author's keys.",
                     },
                 },
             },

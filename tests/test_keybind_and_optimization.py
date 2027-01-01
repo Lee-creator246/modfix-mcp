@@ -142,15 +142,18 @@ def test_cst_keybind_normalization_and_auto_remap_preserve_crlf_and_rollback(tmp
     assert "\r\n" in updated
     assert "key = no_modifiers VK_OEM_6\r\n" in updated
     assert "back = VK_NUMPAD2\r\n" in updated
-    assert "key = CTRL 7\r\n" not in updated
+    # New-mod guard (WP-C): remap_keybinds without an explicit mod_verified opt-in keeps the
+    # author's keys; only the lossless VK normalization is applied.
+    assert "key = CTRL 7\r\n" in updated
     # Raw ShaderRegex block MUST NOT be modified!
     assert "[ShaderRegexKeep.Pattern]\r\nkey = ]\r\n" in updated
 
-    # Re-audit after patch: zero punctuation & zero global conflict diagnostics!
+    # Re-audit after patch: zero punctuation diagnostics; the reserved CTRL+7 clash stays
+    # reported (with a red-line-free suggestion) until the mod is verified and remapped.
     re_audit = ctx.invoke("ini_audit_keybinds", {"mod_root": str(mod_dir), "game_id": "zzmi"})
     rem_rules = {d["rule_id"] for d in re_audit["data"]["diagnostics"]}
     assert "KEY_PUNCT_OR_NUMPAD_VK" not in rem_rules
-    assert "KEY_GLOBAL_CONFLICT" not in rem_rules
+    assert "KEY_GLOBAL_CONFLICT" in rem_rules
 
     # Byte-identical rollback
     rb = ctx.invoke("tx_rollback", {"tx_id": tx["data"]["tx_id"]})
@@ -245,7 +248,9 @@ def test_optimization_ops_shader_filter_linker_and_ib_clamp(tmp_path: Path) -> N
     # Re-lint ModA: zero IB OOB, zero analyse_options, zero unused missing resource warnings!
     h2 = ctx.invoke("ini_parse_cst", {"mod_root": str(m1), "entry_ini": "a.ini"})["data"]["cst_handle"]
     lint2 = ctx.invoke("ini_lint_static", {"cst_handle": h2, "game_id": "efmi"})
-    assert lint2["data"]["diagnostic_count"] == 0
+    # EFMI INIs without `namespace =` now get a MISSING_NAMESPACE warning (user batch: 61 fixed);
+    # nothing else may remain after the optimisation ops.
+    assert [d["rule_id"] for d in lint2["data"]["diagnostics"]] in ([], ["MISSING_NAMESPACE"])
 
 
 def test_cli_keybinds_and_optimize_end_to_end(tmp_path: Path, capsys) -> None:
@@ -289,7 +294,8 @@ def test_cli_keybinds_and_optimize_end_to_end(tmp_path: Path, capsys) -> None:
     assert "; [ResourceDead]" in txt_after_opt
     assert "back = VK_OEM_6" in txt_after_opt
 
-    # 3. Auto-adapt & apply keybinds resolves CTRL 0 global clash
+    # 3. Auto-adapt & apply keybinds: the new-mod guard refuses to remap an unverified mod,
+    #    so nothing is staged and the author's CTRL 0 binding is kept (WP-C).
     assert (
         cli_main(
             [
@@ -306,6 +312,9 @@ def test_cli_keybinds_and_optimize_end_to_end(tmp_path: Path, capsys) -> None:
         == 0
     )
     out_kb = json.loads(capsys.readouterr().out)
-    assert out_kb["mode"] == "applied"
-    assert "key = ctrl 0" not in ini_p.read_text(encoding="utf-8")
+    assert out_kb["mode"] == "dry_run"
+    assert out_kb["staged_plans"] == []
+    assert "key = ctrl 0" in ini_p.read_text(encoding="utf-8")
+    kb_rules = {d["rule_id"] for d in out_kb["audit"]["diagnostics"]}
+    assert "KEY_GLOBAL_CONFLICT" in kb_rules
 

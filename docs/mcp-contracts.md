@@ -110,3 +110,22 @@ Rules:
   "render_verified": false
 }
 ```
+
+## 5. Repair-record hardening additions (2026-12-31)
+
+New fields and ops are additive; existing callers keep working. No new MCP tools (still 37/30).
+
+**New `patch_plan_ini` operations** (all CST, dry-run, idempotent)
+
+| op | Purpose | Confirm |
+| :--- | :--- | :--- |
+| `fix_efmi_merged_skeleton_buffer` | `[ResourceMergedSkeletonDataRW]` → `type = RWStructuredBuffer`, `stride = 16`, drop `format` (EFMI 1.5.1, all vendors) | no |
+| `link_shader_filter_index` (no `filter_index_map`) | Remap to `rules/shader_registry/<game>.json` canonical fi; rewrites declaration + every `vs/ps ==/!=` ref in all mod INIs (sibling INIs become extra operations) | when ambiguous |
+| `apply_known_hotfix[:<id>]` | Append a registry hotfix section (e.g. missing `[ShaderOverrideSkinMain]`) | no |
+| `restore_nrmm_overrule` | Restore `allow_duplicate_hash = overrule` / `;-;` lines from `<ini>.ini_managed_backup` | always under `_MANAGED_` |
+| `inject_namespace` | Insert `namespace = batchfix\<game>_<slug>` before the first section | not auto-mapped (resets saved toggles once) |
+| `remap_keybinds` | Now refused unless `mod_verified = true` (new param); targets come from the 4-layer pool, never Alt/Ctrl+Alt/F-keys/`/` | — |
+
+**New diagnostics** (`ini_lint_static`): `EFMI_MERGED_SKELETON_LEGACY_BUFFER`, `SHADER_FI_NONCANONICAL`, `OUTLINEZERO_SHARED_SHADER_HIJACK`, `NRMM_OVERRULE_DOWNGRADE`, `NRMM_ERROR_MARKER_VS_BACKUP`, `MISSING_NAMESPACE`, `DEFAULT_OFF_TOGGLES`; `INI_MISSING_REFERENCED_FILE` gains `candidates`; `INI_DUPLICATE_SECTION` is a warning for identical/template duplicates. Keybind audit adds `KEY_REDLINE_*`, `KEY_MOUSE_VK_NRMM`.
+
+**New result blocks**: `mod_scan_workspace.structure_diagnostics` (`NO_INI_FOUND`, `MISSING_PREVIEW`, `MISPLACED_DUPLICATE_INI`); `env_audit_core_libs.{singleton_findings, foreign_content, freeze_reasons, core_compat_warnings}` and `d3dx_flags.{show_warnings, log_level}`; `ini_audit_conflicts.hash_collisions[*].{risk_class, severity, advice, mod_count}` + `hash_risk_summary`; `mod_batch_audit.{hash_risk_summary, duplicate_copies, mods[*].collision_risk_classes}`, and with `incremental`/`force`: `ledger`, `batch_summary` (ledger lives only in `<state_root>/verified_mods_ledger.json`).

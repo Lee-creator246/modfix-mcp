@@ -1,12 +1,16 @@
 {
-  "schema_version": "1.0",
-  "description": "Default cross-game & per-game reserved global hotkeys for XXMI/NRMM/ReShade/common utility mods. Users may override or extend via custom profile JSON.",
+  "schema_version": "2.0",
+  "description": "Default cross-game & per-game reserved global hotkeys, red-line (never bind) rules and the four-layer safe replacement pool for XXMI/NRMM/ReShade/common utility mods. Users may extend via a custom profile JSON (schema 1.0 profiles stay readable; red-line entries in a custom safe_replacement_pool are dropped).",
   "common": {
     "ALT+W": "NRMM real-time outfit switcher",
+    "ALT+K": "Overlay / control panel toggle (Alt+K)",
     "CTRL+SHIFT+L": "XXMI global anti-mispress key lock",
     "CTRL+0": "Hide HUD / Photo Mode",
     "CTRL+5": "Hide / Show UID",
+    "CTRL+7": "Common global utility hotkey (keep Ctrl+7 free in layer 4)",
+    "CTRL+VK_OEM_COMMA": "Common global utility hotkey (keep Ctrl+, free in layer 4)",
     "CTRL+F9": "NoOutlines / OutlineZero toggle",
+    "VK_OEM_2": "Graphics-menu mods' toggle key (/); non-menu mods must not use it",
     "VK_OEM_5": "RabbitFX anti-dither & glow toggle (\\)",
     "HOME": "ReShade overlay menu",
     "END": "ReShade toggle effects",
@@ -38,40 +42,310 @@
     "gimi": {},
     "wwmi": {}
   },
+  "red_lines": {
+    "description": "Keys and modifier combinations a mod must never be bound to (or remapped onto). Checked on top of the reserved chord lists.",
+    "forbidden_main_keys": {
+      "description": "Game movement/interaction/skill keys. Forbidden unless the chord also holds CTRL (see applies_unless_modifier).",
+      "applies_unless_modifier": [
+        "CTRL"
+      ],
+      "keys": {
+        "W": "Movement",
+        "A": "Movement",
+        "S": "Movement",
+        "D": "Movement",
+        "SPACE": "Jump / dodge",
+        "SHIFT": "Sprint / IME switch",
+        "F": "Interact",
+        "M": "Map",
+        "C": "Character / camera",
+        "ESCAPE": "Game menu",
+        "TAB": "Game menu / map",
+        "VK_OEM_3": "Console / game menu (~)",
+        "1": "Character / skill slot",
+        "2": "Character / skill slot",
+        "3": "Character / skill slot",
+        "4": "Character / skill slot",
+        "5": "Character / skill slot",
+        "Q": "Skill / ultimate",
+        "E": "Skill",
+        "R": "Skill / interact",
+        "T": "Skill / menu",
+        "B": "Game menu",
+        "J": "Game menu",
+        "G": "Game action",
+        "V": "Game action",
+        "P": "Game menu",
+        "I": "Game menu"
+      }
+    },
+    "forbidden_any_modifier_keys": {
+      "description": "Forbidden with or without modifiers.",
+      "keys": {
+        "F1": "Function key (Endfield binds all F1-F12; XXMI F10 reload)",
+        "F2": "Function key (Endfield binds all F1-F12; XXMI F10 reload)",
+        "F3": "Function key (Endfield binds all F1-F12; XXMI F10 reload)",
+        "F4": "Function key (Endfield binds all F1-F12; XXMI F10 reload)",
+        "F5": "Function key (Endfield binds all F1-F12; XXMI F10 reload)",
+        "F6": "Function key (Endfield binds all F1-F12; XXMI F10 reload)",
+        "F7": "Function key (Endfield binds all F1-F12; XXMI F10 reload)",
+        "F8": "Function key (Endfield binds all F1-F12; XXMI F10 reload)",
+        "F9": "Function key (Endfield binds all F1-F12; XXMI F10 reload)",
+        "F10": "Function key (Endfield binds all F1-F12; XXMI F10 reload)",
+        "F11": "Function key (Endfield binds all F1-F12; XXMI F10 reload)",
+        "F12": "Function key (Endfield binds all F1-F12; XXMI F10 reload)"
+      }
+    },
+    "forbidden_key_prefixes": {
+      "XB_": "Gamepad key (NRMM cannot simulate gamepad buttons; never bind or remap onto)"
+    },
+    "forbidden_modifier_rules": [
+      {
+        "id": "CTRL_ALT",
+        "requires": [
+          "CTRL",
+          "ALT"
+        ],
+        "reason": "Ctrl+Alt is used by Windows / system-wide hotkeys"
+      },
+      {
+        "id": "SHIFT_ALT",
+        "requires": [
+          "SHIFT",
+          "ALT"
+        ],
+        "reason": "Shift+Alt switches the Windows 11 / Rime input method"
+      },
+      {
+        "id": "ANY_ALT",
+        "requires": [
+          "ALT"
+        ],
+        "reason": "Alt is bound by ZZZ / Endfield / HSR to unlock the mouse cursor"
+      },
+      {
+        "id": "BARE_SHIFT",
+        "requires": [
+          "SHIFT"
+        ],
+        "forbids": [
+          "CTRL"
+        ],
+        "reason": "Shift (without Ctrl) switches the input method and is the sprint key"
+      }
+    ],
+    "mouse_keys": [
+      "LBUTTON",
+      "RBUTTON",
+      "MBUTTON",
+      "XBUTTON1",
+      "XBUTTON2",
+      "VK_LBUTTON",
+      "VK_RBUTTON",
+      "VK_MBUTTON",
+      "VK_XBUTTON1",
+      "VK_XBUTTON2"
+    ]
+  },
+  "four_layer_pool": {
+    "description": "Replacement order for non-menu mods. Layers 1-3 are written `no_modifiers <key>`; layer 4 (meant for mods with 18+ keys, used last) `ctrl no_alt no_shift <key>`. `/` (VK_OEM_2) is never in the pool.",
+    "layer1_arrows": {
+      "UP": "head / hair / head accessory / expression",
+      "LEFT": "whole set / original skin / main switch",
+      "RIGHT": "top / coat / dress / swimsuit",
+      "DOWN": "bottoms / skirt / pants"
+    },
+    "layer2_digits": {
+      "6": "stockings / shoes",
+      "7": "accessories / tail / wings / gloves",
+      "8": "underwear",
+      "9": "colour / texture / material / skin",
+      "0": "body / physics / weapon / effects"
+    },
+    "layer3_symbols": [
+      "VK_OEM_4",
+      "VK_OEM_6",
+      "VK_OEM_MINUS",
+      "VK_OEM_PLUS",
+      "VK_OEM_1",
+      "VK_OEM_7",
+      "VK_OEM_COMMA",
+      "VK_OEM_PERIOD"
+    ],
+    "layer4_ctrl_keys": [
+      "UP",
+      "LEFT",
+      "RIGHT",
+      "DOWN",
+      "6",
+      "8",
+      "9",
+      "VK_OEM_4",
+      "VK_OEM_6",
+      "VK_OEM_MINUS",
+      "VK_OEM_PLUS",
+      "VK_OEM_1",
+      "VK_OEM_7",
+      "VK_OEM_PERIOD"
+    ],
+    "large_mod_key_threshold": 18
+  },
+  "category_hints": [
+    {
+      "key": "UP",
+      "keywords": [
+        "head",
+        "hair",
+        "hat",
+        "helmet",
+        "face",
+        "expression",
+        "eye",
+        "eyes",
+        "mask",
+        "horn",
+        "headwear",
+        "hairpin"
+      ]
+    },
+    {
+      "key": "LEFT",
+      "keywords": [
+        "original",
+        "outfit",
+        "set",
+        "main",
+        "skinswap",
+        "fullbody",
+        "costume"
+      ]
+    },
+    {
+      "key": "8",
+      "keywords": [
+        "underwear",
+        "bra",
+        "panties",
+        "panty",
+        "lingerie"
+      ]
+    },
+    {
+      "key": "RIGHT",
+      "keywords": [
+        "top",
+        "tops",
+        "coat",
+        "jacket",
+        "dress",
+        "swimsuit",
+        "shirt",
+        "upper",
+        "cape"
+      ]
+    },
+    {
+      "key": "DOWN",
+      "keywords": [
+        "bottom",
+        "bottoms",
+        "skirt",
+        "pants",
+        "shorts",
+        "trousers",
+        "lower"
+      ]
+    },
+    {
+      "key": "6",
+      "keywords": [
+        "stocking",
+        "stockings",
+        "sock",
+        "socks",
+        "shoe",
+        "shoes",
+        "boot",
+        "boots",
+        "tights",
+        "pantyhose",
+        "heels"
+      ]
+    },
+    {
+      "key": "7",
+      "keywords": [
+        "accessory",
+        "accessories",
+        "acc",
+        "tail",
+        "wing",
+        "wings",
+        "glove",
+        "gloves",
+        "earring",
+        "earrings",
+        "necklace",
+        "bag"
+      ]
+    },
+    {
+      "key": "9",
+      "keywords": [
+        "color",
+        "colour",
+        "colors",
+        "texture",
+        "material",
+        "skin",
+        "tint",
+        "hue"
+      ]
+    },
+    {
+      "key": "0",
+      "keywords": [
+        "body",
+        "physics",
+        "weapon",
+        "effect",
+        "effects",
+        "fx",
+        "glow"
+      ]
+    }
+  ],
   "safe_replacement_pool": [
-    "ALT+6",
-    "ALT+7",
-    "ALT+8",
-    "ALT+9",
-    "ALT+0",
-    "ALT+VK_OEM_4",
-    "ALT+VK_OEM_6",
-    "ALT+VK_OEM_1",
-    "ALT+VK_OEM_7",
-    "ALT+VK_OEM_MINUS",
-    "ALT+VK_OEM_PLUS",
-    "CTRL+ALT+6",
-    "CTRL+ALT+7",
-    "CTRL+ALT+8",
-    "CTRL+ALT+9",
-    "CTRL+ALT+0",
-    "CTRL+ALT+VK_OEM_4",
-    "CTRL+ALT+VK_OEM_6",
-    "CTRL+ALT+VK_OEM_1",
-    "CTRL+ALT+VK_OEM_7",
-    "ALT+VK_NUMPAD1",
-    "ALT+VK_NUMPAD2",
-    "ALT+VK_NUMPAD3",
-    "ALT+VK_NUMPAD4",
-    "ALT+VK_NUMPAD5",
-    "ALT+VK_NUMPAD6",
-    "ALT+VK_NUMPAD7",
-    "ALT+VK_NUMPAD8",
-    "ALT+VK_NUMPAD9",
-    "CTRL+SHIFT+6",
-    "CTRL+SHIFT+7",
-    "CTRL+SHIFT+8",
-    "CTRL+SHIFT+9",
-    "CTRL+SHIFT+0"
+    "UP",
+    "LEFT",
+    "RIGHT",
+    "DOWN",
+    "6",
+    "7",
+    "8",
+    "9",
+    "0",
+    "VK_OEM_4",
+    "VK_OEM_6",
+    "VK_OEM_MINUS",
+    "VK_OEM_PLUS",
+    "VK_OEM_1",
+    "VK_OEM_7",
+    "VK_OEM_COMMA",
+    "VK_OEM_PERIOD",
+    "CTRL+UP",
+    "CTRL+LEFT",
+    "CTRL+RIGHT",
+    "CTRL+DOWN",
+    "CTRL+6",
+    "CTRL+8",
+    "CTRL+9",
+    "CTRL+VK_OEM_4",
+    "CTRL+VK_OEM_6",
+    "CTRL+VK_OEM_MINUS",
+    "CTRL+VK_OEM_PLUS",
+    "CTRL+VK_OEM_1",
+    "CTRL+VK_OEM_7",
+    "CTRL+VK_OEM_PERIOD"
   ]
 }

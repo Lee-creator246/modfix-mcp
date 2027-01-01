@@ -9,9 +9,20 @@ from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
 from ..contracts import ToolFamily
+from ..efmi_rules import lint_merged_skeleton_section
+from ..hash_risk import attach_hash_risk
 from ..keybind_engine import audit_mod_keybinds
 from ..native_bridge import parse_ini_cst, render_ini_cst
+from ..nrmm_guard import lint_against_managed_backup
 from ..registry import ToolSpec
+from ..shader_registry import load_shader_registry, registry_diagnostics
+from ..structure_audit import (
+    FileIndex,
+    classify_duplicate_section,
+    detect_default_off_toggles,
+    enrich_missing_file_diag,
+    lint_missing_namespace,
+)
 from ..text_codec import decode_text_bytes, read_text_lenient
 
 if TYPE_CHECKING:
@@ -195,11 +206,13 @@ def register(ctx: ModfixContext) -> None:
             )
 
         for dup in symbols.get("duplicate_sections", []):
+            # Identical / export-template duplicates are warnings; differing overrides stay errors.
+            dup_cls = classify_duplicate_section(doc, dup)
             add_diag(
-                "error",
+                dup_cls["severity"],
                 "INI_DUPLICATE_SECTION",
                 dup["lines"][1],
-                f"Duplicate section [{dup['name']}] also defined at line {dup['lines'][0]}.",
+                f"Duplicate section [{dup['name']}] also defined at line {dup['lines'][0]}. {dup_cls['hint']}".rstrip(),
             )
 
         referenced_res: set[str] = set(entry.get("companion_referenced_resources", []))
@@ -209,6 +222,7 @@ def register(ctx: ModfixContext) -> None:
             if rref.get("is_namespaced"):
                 referenced_res.add(rname_low.split("\\")[-1])
 
+        file_index: FileIndex | None = None
         for fref in symbols.get("filename_refs", []):
             rel_ref = fref["filename"].replace("\\", "/")
             if not (ini_dir / rel_ref).exists():
@@ -227,6 +241,17 @@ def register(ctx: ModfixContext) -> None:
                         "INI_MISSING_REFERENCED_FILE",
                         fref["line"],
                         f"Referenced file '{fref['filename']}' in [{sec_name_ref}] does not exist on disk.",
+                    )
+                    # Look in the mod itself first (case, Buffer/Texture misplacement, unextracted archive).
+                    file_index = file_index or FileIndex.build(mod_root)
+                    enrich_missing_file_diag(
+                        diags[-1],
+                        mod_root=mod_root,
+                        ini_dir=ini_dir,
+                        filename=fref["filename"],
+                        doc=doc,
+                        section=sec_name_ref,
+                        file_index=file_index,
                     )
 
         defined_res = {r.lower() for r in symbols.get("resources_defined", [])} | set(
@@ -563,19 +588,10 @@ def register(ctx: ModfixContext) -> None:
 
             # --- EFMI declarative rules ---
             if game_id == "efmi":
-                intel_rule = rules.get("gpu_vendor_rules", {}).get("intel", {})
-                target_sec = intel_rule.get("section", "ResourceMergedSkeletonDataRW").lower()
-                if sec_low == target_sec and any(
-                    kv["key"].lower() == "type" and kv["value"].strip().lower() == "rwbuffer"
-                    for kv in kvs
-                ):
-                    sev = "error" if gpu_vendor == "intel" else "warning"
-                    add_diag(
-                        sev,
-                        "EFMI_INTEL_RWSTRUCTUREDBUFFER",
-                        start,
-                        "EFMI ALPHA-13+ requires `type = RWStructuredBuffer` + `stride = 16` for Intel GPU compatibility.",
-                    )
+                # EFMI 1.5.1: MergedSkeleton UAV must be RWStructuredBuffer + stride 16 on every vendor.
+                diags.extend(
+                    lint_merged_skeleton_section(doc, sec, rules, file_rel=file_rel, gpu_vendor=gpu_vendor)
+                )
 
                 nvidia_rule = rules.get("gpu_vendor_rules", {}).get("nvidia", {})
                 nv_sec = nvidia_rule.get("section", "ResourceConfigWithBones").lower()
@@ -766,6 +782,16 @@ def register(ctx: ModfixContext) -> None:
                                         f"Non-merged cross-IB vb2 resource [{orig_name}] has stride={stride_val}; expected one of {allowed_vb2}.",
                                     )
 
+        # --- Authoritative ShaderOverride filter_index registry (non-canonical fi / OutlineZero hijack) ---
+        diags.extend(registry_diagnostics(doc, load_shader_registry(ctx.rules_root, game_id), file_rel))
+
+        # --- Structure lints: missing namespace, default-off toggles ("fake failure") ---
+        diags.extend(lint_missing_namespace(doc, game_id=game_id, rel_path=file_rel, mod_root=mod_root))
+        diags.extend(detect_default_off_toggles(doc, rel_path=file_rel, mod_root=mod_root))
+
+        # --- NRMM managed-rewrite pollution vs `<name>.ini_managed_backup` ---
+        diags.extend(lint_against_managed_backup(mod_root / file_rel, file_rel, active_text=entry["source"]))
+
         return {
             "cst_handle": cst_handle,
             "game_id": game_id,
@@ -901,12 +927,15 @@ def register(ctx: ModfixContext) -> None:
                     "entries": conflicting,
                 }
 
+        # Pass 8: classify each collision (same NRMM group / co-deploy risk / shared component / gated).
+        hash_risk_summary = attach_hash_risk(collisions, mods_root=root, all_hash_entries=hash_entries)
         multi_ini_dirs = {d: fs for d, fs in active_ini_per_dir.items() if len(fs) > 1}
         return {
             "mods_root": str(root.resolve()),
             "game_id": game_id,
             "hash_collision_count": len(collisions),
             "hash_collisions": collisions,
+            "hash_risk_summary": hash_risk_summary,
             "shader_filter_index_conflict_count": len(shader_fi_conflicts),
             "shader_filter_index_conflicts": shader_fi_conflicts,
             "priority_layered_hashes": priority_layered,

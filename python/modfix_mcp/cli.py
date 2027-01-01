@@ -11,6 +11,7 @@ from typing import Any
 from . import __version__
 from .catalog_store import discover_external_catalog_sources, harvest_verified_baseline
 from .external_tools import build_tools_inventory
+from .keybind_policy import REMAPPABLE_RULE_IDS
 from .native_bridge import backend_info
 from .orchestrator import diagnose_and_plan_mod, diagnose_mods_batch
 from .render_preview import render_mesh_multiview
@@ -165,6 +166,23 @@ def cmd_repair(args: argparse.Namespace) -> int:
 
 def cmd_batch(args: argparse.Namespace) -> int:
     ctx = ModfixContext(state_root=args.state_root)
+    if getattr(args, "incremental", False) or getattr(args, "force", False):
+        from .verified_ledger import run_ledger_batch_audit
+
+        report = run_ledger_batch_audit(
+            ctx,
+            mods_root=args.mods_root,
+            game_id=args.game,
+            gpu_vendor=args.gpu,
+            loader_root=args.loader_root,
+            game_exe_dir=args.game_exe_dir,
+            catalog_path=args.catalog,
+            patch_release_utc=args.patch_release_utc,
+            cooldown_hours=args.cooldown_hours,
+            force=args.force,
+        )
+        _print_json(report)
+        return 0
     report = diagnose_mods_batch(
         ctx,
         mods_root=args.mods_root,
@@ -283,7 +301,7 @@ def cmd_keybinds(args: argparse.Namespace) -> int:
         ops = ops_by_file.setdefault(rel_f, [])
         if d["rule_id"] == "KEY_PUNCT_OR_NUMPAD_VK" and "normalize_keybinds_vk" not in ops:
             ops.append("normalize_keybinds_vk")
-        elif d["rule_id"] in ("KEY_GLOBAL_CONFLICT", "KEY_DUP_IN_MOD") and "remap_keybinds" not in ops:
+        elif d["rule_id"] in REMAPPABLE_RULE_IDS and "remap_keybinds" not in ops:
             ops.append("remap_keybinds")
 
     staged: list[dict[str, Any]] = []
@@ -300,6 +318,7 @@ def cmd_keybinds(args: argparse.Namespace) -> int:
                 "game_id": args.game,
                 "operations": ops,
                 "reserved_profile_path": args.reserved_profile,
+                "mod_verified": args.mod_verified,
             },
         )["data"]
         if plan["status"] == "ready":
@@ -518,6 +537,16 @@ def main(argv: list[str] | None = None) -> int:
     p_batch.add_argument("--patch-release-utc", default=None)
     p_batch.add_argument("--cooldown-hours", type=float, default=24.0)
     p_batch.add_argument("--state-root", type=Path, default=None)
+    p_batch.add_argument(
+        "--incremental",
+        action="store_true",
+        help="Skip mods whose active INIs are unchanged since last verified (ledger in <state-root>)",
+    )
+    p_batch.add_argument(
+        "--force",
+        action="store_true",
+        help="Re-audit every mod and refresh the verified-mods ledger",
+    )
 
     p_rb = sub.add_parser("rollback", help="Atomically rollback a committed transaction by tx_id")
     p_rb.add_argument("tx_id")
@@ -542,6 +571,11 @@ def main(argv: list[str] | None = None) -> int:
     p_kb.add_argument("--reserved-profile", default=None, help="Optional custom reserved hotkeys JSON")
     p_kb.add_argument("--auto-adapt", action="store_true", help="Plan VK normalization and conflict-free key remapping")
     p_kb.add_argument("--apply", action="store_true", help="Commit staged keybind plans via tx_apply_patch")
+    p_kb.add_argument(
+        "--mod-verified",
+        action="store_true",
+        help="Allow remapping (mod already repaired, configured and key-tested)",
+    )
     p_kb.add_argument("--state-root", type=Path, default=None)
 
     p_opt = sub.add_parser("optimize", help="Clean analyse_options, prune unused missing resources, and normalize keybind VK syntax")

@@ -11,7 +11,15 @@ from datetime import UTC, datetime
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
+from .hash_risk import mod_collision_risk
 from .keybind_engine import _extract_doc_key_sections, audit_key_sections
+from .keybind_policy import REMAPPABLE_RULE_IDS
+from .plugin_dedup import find_duplicate_copies, summarize_duplicate_copies
+from .shader_registry import (
+    annotate_conflicts_with_registry,
+    load_shader_registry,
+    recommended_canonical_fi,
+)
 
 if TYPE_CHECKING:
     from .server import ModfixContext
@@ -29,12 +37,19 @@ _LINT_RULE_TO_INI_OP: dict[str, str] = {
     "ZZMI_LEGACY_19291_PST7_CONFLICT": "fix_zzmi_remove_legacy_pst7",
     "WWMI_LEGACY_NAMESPACE": "fix_wwmi_v1_namespace",
     "WWMI_SLOT_MISSING_REF": "fix_wwmi_slot_ref",
-    "EFMI_INTEL_RWSTRUCTUREDBUFFER": "fix_efmi_intel_rw",
+    "EFMI_INTEL_RWSTRUCTUREDBUFFER": "fix_efmi_merged_skeleton_buffer",
+    "EFMI_MERGED_SKELETON_LEGACY_BUFFER": "fix_efmi_merged_skeleton_buffer",
     "EFMI_NVIDIA_CONFIG_WITH_BONES_TYPE": "fix_efmi_nvidia_config_bones",
     "EFMI_OBSOLETE_BLACK_MOD_FIX": "fix_efmi_remove_black_mod_fix",
     "INI_ANALYSE_OPTIONS_RESIDUAL": "clean_analyse_options",
     "INI_MISSING_FILE_UNUSED": "prune_unused_missing_resources",
+    # Plans under _MANAGED_ carry requires_human_confirm; tx refuses them without human_confirmed.
+    "NRMM_OVERRULE_DOWNGRADE": "restore_nrmm_overrule",
+    "NRMM_ERROR_MARKER_VS_BACKUP": "restore_nrmm_overrule",
 }
+
+# Ops whose plans always carry requires_human_confirm: never advertise them as P1_AUTO.
+_CONFIRM_REQUIRED_INI_OPS: frozenset[str] = frozenset({"restore_nrmm_overrule"})
 
 _LOSSLESS_SRGB_PAIRS: set[frozenset[str]] = {
     frozenset({"BC1_UNORM", "BC1_UNORM_SRGB"}),
@@ -313,8 +328,30 @@ def diagnose_and_plan_mod(
                     f"Duplicate global singleton libs detected: {list(core_audit['singleton_violations'].keys())}",
                     None,
                     None,
-                    "Global libraries (ORFix/RabbitFX/TexFx/EFMITTL/SlotFix) must exist once in XXMI Core, not duplicated in Mods/.",
+                    "Global libraries (ORFix/RabbitFX/TexFx/EFMITTL/TTL/SlotFix/KatFX/NeonRookieFX) must exist once "
+                    "in XXMI Core, not duplicated in Mods/.",
                 )
+            for fc in core_audit.get("foreign_content", []):
+                if fc.get("freeze_mod_writes"):
+                    add_step(
+                        "P0_BLOCKER",
+                        "host_env",
+                        "manual_host_action",
+                        f"Foreign {fc['category']} in Mods: {fc['rel_path']}",
+                        None,
+                        None,
+                        fc["suggestion"],
+                    )
+        for cw in core_audit.get("core_compat_warnings", []):
+            add_step(
+                "P4_MANUAL",
+                "host_env",
+                "manual_host_action",
+                f"Core compat [{cw['code']}]: {cw['message']}",
+                None,
+                None,
+                cw.get("suggestion") or "",
+            )
 
     if scan.get("non_idempotent_artifacts"):
         add_step(
@@ -462,7 +499,7 @@ def diagnose_and_plan_mod(
             krid = kd["rule_id"]
             if krid == "KEY_PUNCT_OR_NUMPAD_VK" and "normalize_keybinds_vk" not in auto_ops:
                 auto_ops.append("normalize_keybinds_vk")
-            elif krid in ("KEY_GLOBAL_CONFLICT", "KEY_DUP_IN_MOD") and "remap_keybinds" not in auto_ops:
+            elif krid in REMAPPABLE_RULE_IDS and "remap_keybinds" not in auto_ops:
                 auto_ops.append("remap_keybinds")
             elif krid == "KEY_MISSING_BINDING":
                 add_step(
@@ -509,32 +546,41 @@ def diagnose_and_plan_mod(
                             "unified_diff_preview": plan["unified_diff"][:1200],
                         }
                     )
+                    plan_needs_confirm = bool(plan["requires_human_confirm"])
+                    step_prio = "P2_CONFIRM" if plan_needs_confirm else "P1_AUTO"
+                    step_kind = "needs_human_confirm" if plan_needs_confirm else "auto_fixable"
+                    # Confirm-required plans keep only plan_id: tx_apply_patch refuses them until the
+                    # caller passes human_confirmed=true after the user has reviewed the diff.
+                    step_args: dict[str, Any] = {"plan_id": plan["plan_id"]}
                     if file_hash_map:
                         add_step(
-                            "P1_AUTO",
+                            step_prio,
                             "hash_migration",
-                            "auto_fixable",
+                            step_kind,
                             f"{rel_ini}: {len(file_hash_map)} outdated hash(es) matched catalog migrations.",
                             "tx_apply_patch",
-                            {"plan_id": plan["plan_id"]},
+                            step_args,
                             "Pre-staged lossless CST hash migration ready for atomic apply + verify_static_gate.",
                         )
                     ini_only_ops = [op for op in auto_ops if op != "migrate_hashes"]
                     if ini_only_ops:
                         add_step(
-                            "P1_AUTO",
+                            step_prio,
                             "ini_patch",
-                            "auto_fixable",
+                            step_kind,
                             f"{rel_ini}: {len(ini_only_ops)} static INI rule fix(es) staged ({', '.join(ini_only_ops)}).",
                             "tx_apply_patch",
-                            {"plan_id": plan["plan_id"]},
+                            step_args,
                             "Lossless CST patch preserves BOM, CRLF, inline `;`, and ShaderRegex blocks.",
                         )
             else:
+                ops_need_confirm = any(op in _CONFIRM_REQUIRED_INI_OPS for op in auto_ops)
                 add_step(
-                    "P1_AUTO" if not host_freeze else "P4_MANUAL",
+                    "P4_MANUAL" if host_freeze else ("P2_CONFIRM" if ops_need_confirm else "P1_AUTO"),
                     cat,
-                    "auto_fixable" if not host_freeze else "manual_host_action",
+                    "manual_host_action"
+                    if host_freeze
+                    else ("needs_human_confirm" if ops_need_confirm else "auto_fixable"),
                     f"{rel_ini}: Recommended CST operations: {', '.join(auto_ops)}",
                     "patch_plan_ini",
                     {
@@ -859,11 +905,22 @@ def diagnose_and_plan_mod(
                     },
                     "Non-destructively rename one colliding mod INI to DISABLED_* (never delete).",
                 )
+        _reg = load_shader_registry(ctx.rules_root, eff_game)
+        annotate_conflicts_with_registry(conflict_rep.get("shader_filter_index_conflicts", {}), _reg)
         for sh, sinfo in conflict_rep.get("shader_filter_index_conflicts", {}).items():
             files = sinfo.get("files", [])
             if not mod_rel_prefix or any(f.lower().startswith(mod_rel_prefix) for f in files):
                 distinct = sinfo.get("distinct_filter_indices", [])
-                canonical_fi = distinct[0] if distinct else "100"
+                canonical_fi, _basis = recommended_canonical_fi(sh, distinct, _reg)
+                fi_args: dict[str, Any] = {
+                    "cst_handle": next(iter(ini_handles.values()), "<cst_handle>"),
+                    "game_id": eff_game,
+                    "operations": ["link_shader_filter_index"],
+                }
+                if canonical_fi is None:
+                    # Not in the registry: keep the old caller-map fallback.
+                    canonical_fi = distinct[0] if distinct else "100"
+                    fi_args["filter_index_map"] = {sh: canonical_fi}
                 mod_shader_fi_conflicts.append(
                     {"shader_hash": sh, "distinct_filter_indices": distinct, "files": files}
                 )
@@ -873,13 +930,9 @@ def diagnose_and_plan_mod(
                     "needs_human_confirm",
                     f"ShaderOverride filter_index conflict on {sh} ({distinct}) across: {', '.join(files)}",
                     "patch_plan_ini",
-                    {
-                        "cst_handle": next(iter(ini_handles.values()), "<cst_handle>"),
-                        "game_id": eff_game,
-                        "operations": ["link_shader_filter_index"],
-                        "filter_index_map": {sh: canonical_fi},
-                    },
-                    "Unify filter_index + allow_duplicate_hash=overrule and update vs/ps stage checks across colliding mods.",
+                    fi_args,
+                    "Remap to the registry canonical filter_index (declaration + vs/ps refs across all INIs); "
+                    "allow_duplicate_hash=overrule only suppresses the warning and does not stop fi overwrites.",
                 )
 
     # 8. If unknown hashes remain and no catalog migration/verified hit covered them, guide dump workflow
@@ -931,6 +984,10 @@ def diagnose_and_plan_mod(
         "diagnostics_summary": {
             "ini_error_count": sum(1 for d in ini_diagnostics if d.get("severity") in ("error", "critical")),
             "ini_warning_count": sum(1 for d in ini_diagnostics if d.get("severity") == "warning"),
+            "rule_id_counts": {
+                rid: sum(1 for d in ini_diagnostics if d.get("rule_id") == rid)
+                for rid in sorted({d.get("rule_id") for d in ini_diagnostics if d.get("rule_id")})
+            },
             "hashes_total": len(all_hashes),
             "hashes_verified_current": len(verified_current_hashes),
             "hashes_outdated": len(outdated_hash_map),
@@ -1045,10 +1102,12 @@ def diagnose_mods_batch(
             for h, info in collisions.items()
             if any(f.lower().startswith(prefix) for f in info.get("files", []))
         ]
+        mod_risk = mod_collision_risk(collisions, mod_coll)
         verdict = rep["verdict"]
         if core_audit.get("freeze_mod_writes") and verdict not in ("blocked_drm", "healthy"):
             verdict = "host_frozen"
-        elif mod_coll and verdict == "healthy":
+        elif mod_risk["actionable_hashes"] and verdict == "healthy":
+            # Same-group NRMM variants, shared components and default-off gated overrides stay healthy.
             verdict = "needs_human_confirm"
 
         verdict_counts[verdict] = verdict_counts.get(verdict, 0) + 1
@@ -1062,9 +1121,15 @@ def diagnose_mods_batch(
                 "step_count": len(rep["playbook_steps"]),
                 "conflict_count": len(mod_coll),
                 "colliding_hashes": mod_coll,
+                "collision_risk_classes": mod_risk["risk_classes"],
                 "top_issue": top_action,
             }
         )
+
+    try:
+        duplicate_copies = summarize_duplicate_copies(find_duplicate_copies(mods_p, rules_root=ctx.rules_root))
+    except OSError as exc:
+        duplicate_copies = {"error": f"duplicate_copies_unavailable: {exc}"}
 
     return {
         "mods_root": str(mods_p),
@@ -1074,6 +1139,8 @@ def diagnose_mods_batch(
         "core_lib_audit": core_audit,
         "hash_collision_count": conflict_rep.get("hash_collision_count", 0),
         "hash_collisions": collisions,
+        "hash_risk_summary": conflict_rep.get("hash_risk_summary"),
+        "duplicate_copies": duplicate_copies,
         "mod_count": len(mod_summaries),
         "verdict_counts": verdict_counts,
         "mods": mod_summaries,
